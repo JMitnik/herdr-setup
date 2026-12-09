@@ -146,11 +146,13 @@ export default class WorkspaceChrome extends View {
       .child(slot("project-all", "All chats  ⌃1", !active, svg("mods/t3-chrome/icons/inbox.svg").size(16).text_color(!active ? t.foreground : t.muted), pick(null)))
       .children(projects.map((p, i) => {
         const on = active === p.name, c = hue(p.name);
-        const why = p.news ? ` · ${p.news} updated` : p.working ? " · working" : "";
+        const why = p.needs ? ` · ${p.needs} need${p.needs === 1 ? "s" : ""} your input` : p.news ? ` · ${p.news} updated` : p.working ? " · working" : "";
         const dot = div().relative().size(16).rounded_full().flex().items_center().justify_center().bg(on ? c : alpha(c, "40"))
           .text_size(9.5).font_bold().text_color(on ? "#ffffff" : c).child(p.name.slice(0, 1).toUpperCase())
           // An agent in it has news you haven't seen: it finished or waits on you. Gone once you've looked.
-          .when(p.news > 0, (el) => el.child(div().absolute().top(-2).right(-2).size(7).rounded_full().border(1).border_color(t.chrome).bg(t.accent)));
+          // Amber: a chat in it needs your input. Blue: only news you haven't seen (finished while you looked elsewhere).
+          .when(p.needs > 0 || p.news > 0, (el) => el.child(div().absolute().top(-2).right(-2).size(7).rounded_full().border(1).border_color(t.chrome)
+            .bg(p.needs > 0 ? "#d97706" : "#2563eb")));
         return slot(`project-${i}`, `${p.name} (${p.count} chat${p.count === 1 ? "" : "s"}${why})  ⌃${i + 2}`, on, dot, pick(p.name));
       }));
   }
