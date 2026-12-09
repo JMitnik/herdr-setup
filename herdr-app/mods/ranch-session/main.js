@@ -2208,13 +2208,6 @@ export default class RanchSession extends View {
     if (read && parsed?.ok && parsed.store.missed_turns > 0) {
       head.child(this.pill(t, "no task updates", "blocked"));
     }
-    if (read && parsed?.ok && parsed.store.tasks.length) {
-      const all = parsed.store.tasks;
-      head.child(div().id(`tasks-activity-${addr}`).size(22).flex_none().flex().items_center().justify_center().rounded(5)
-        .text_color(t.dim).cursor_pointer().hover((h) => h.bg(t.hover).text_color(t.foreground))
-        .on_click(() => this.openTaskActivity(all, label))
-        .child(svg("mods/ranch-session/panel-right.svg").size(13)));
-    }
     head.child(
       h_flex()
         .id(`tasks-fold-${addr}`)
@@ -2311,22 +2304,25 @@ export default class RanchSession extends View {
     );
     // Freshness (fixes 3.6): "updated N ago", greyed out when stale.
     const age = Date.now() - Date.parse(parsed.store.updated_at);
-    if (Number.isFinite(age) && age >= 0) {
-      card.child(
-        div()
-          .text_size(10.5)
-          .text_color(lc.fresh ? t.muted : t.dim)
-          .child(`Updated ${relativeTime(age)}`)
-      );
-    }
     if (lc.flag) {
       card.child(div().text_size(10.5).text_color(t.muted).child("Paused \u00b7 picks up when the agent continues"));
     }
     // Only what is still open; with nothing open, the last task finished. The whole list is in Activity.
-    const openTasks = tasks.filter((x) => x.status === "pending" || x.status === "in_progress");
-    const lastDone = [...tasks].reverse().find((x) => x.status === "completed");
-    const visible = openTasks.length ? openTasks : lastDone ? [lastDone] : [];
-    if (visible.length) card.child(this.taskList(t, visible, addr, paused));
+    // Top 3: what runs, then what is open, then the latest finished; the rest behind "See all", as a timeline.
+    const rank = { in_progress: 0, pending: 1 };
+    const openTasks = tasks.filter((x) => x.status in rank).sort((a, b) => rank[a.status] - rank[b.status]);
+    const doneLatest = [...tasks].reverse().filter((x) => x.status === "completed");
+    const visible = [...openTasks, ...doneLatest].slice(0, 3);
+    if (visible.length) card.child(v_flex().w_full().gap(2).children(visible.map((task) => this.taskRow(t, task, addr, paused))));
+    const foot = h_flex().gap(10).items_center().min_w(0).mt(2);
+    if (tasks.length > visible.length) {
+      foot.child(div().id(`tasks-more-${addr}`).flex_none().text_size(12.5).text_color(t.muted).cursor_pointer()
+        .hover((h) => h.text_color(t.foreground)).on_click(() => this.openTaskActivity(tasks, label))
+        .child(`See all ${tasks.length}`));
+    }
+    foot.child(div().flex_1());
+    if (Number.isFinite(age) && age >= 0) foot.child(div().flex_none().text_size(11.5).text_color(lc.fresh ? t.muted : t.dim).child(`Updated ${relativeTime(age)}`));
+    card.child(foot);
     return card;
   }
 
@@ -2367,38 +2363,38 @@ export default class RanchSession extends View {
   }
 
   taskRow(t, task, addr, paused) {
-    const row = h_flex().id(`task-${addr}-${task.id}`).h(TASK_LIST_ROW_HEIGHT).px(4).gap(8).items_center().min_w(0);
+    const row = h_flex().id(`task-${addr}-${task.id}`).h(28).px(2).gap(10).items_center().min_w(0);
     if (task.status === "in_progress") {
       if (paused) {
         // The agent stopped mid-task: quiet pause icon instead of a spinner.
         return row
-          .child(svg("mods/ranch-session/pause.svg").size(11).flex_none().text_color(t.muted))
-          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(task.title))
-          .child(div().flex_none().text_size(10.5).text_color(t.dim).child("Paused"));
+          .child(svg("mods/ranch-session/pause.svg").size(13).flex_none().text_color(t.muted))
+          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(task.title))
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child("Paused"));
       }
       return row
-        .child(svg("mods/ranch-session/spinner.svg").size(11).flex_none().text_color(t.working).spin(900))
+        .child(svg("mods/ranch-session/spinner.svg").size(13).flex_none().text_color(t.working).spin(900))
         .child(
-          div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.foreground)
+          div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground)
             .child(task.active_form || task.title)
         );
     }
     if (task.status === "pending") {
       return row
-        .child(div().size(9).flex_none().rounded(5).border(1.5).border_color(t.dim))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(task.title));
+        .child(div().size(11).flex_none().rounded(6).border(1.5).border_color(t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(task.title));
     }
     if (task.status === "cancelled") {
       return row
         .child(div().flex_none().text_size(11).text_color(t.dim).child("\u2013"))
         .child(
-          div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).line_through()
+          div().flex_1().min_w(0).truncate().text_size(13).text_color(t.dim).line_through()
             .child(task.title)
         );
     }
     return row
-      .child(svg("mods/ranch-session/check.svg").size(11).flex_none().text_color(t.done))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(task.title));
+      .child(svg("mods/ranch-session/check.svg").size(13).flex_none().text_color(t.done))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(task.title));
   }
 
   /**
