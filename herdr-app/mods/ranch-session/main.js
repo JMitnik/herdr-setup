@@ -2067,7 +2067,7 @@ export default class RanchSession extends View {
     group("Frontier", [...claimed, ...front], t.working, (it) => (it.assignee ? `claimed by ${it.assignee}` : ""));
     const tl = d.map.decisions.length ? decisionTimeline(d.map, d.tickets) : [];
     const bOpen = blocked.length > 0 && (this.wfBlockedOpen ?? false);
-    const fOpen = d.map.fog.length > 0 && (this.wfFogOpen ?? false);
+    const fOpen = false; // Not yet specified opens as a card beside the panel
     const btn = (id, label, count, on, icon, onClick) => h_flex().id(`wf-btn-${id}`).flex_none().h(24).px(9).gap(6).items_center().rounded(12)
       .border(1).border_color(on ? t.muted : t.border).bg(on ? t.hover : t.background).text_size(12).text_color(t.foreground)
       .cursor_pointer().hover((h) => h.bg(t.hover)).on_click(onClick)
@@ -2076,7 +2076,10 @@ export default class RanchSession extends View {
     const chev = (on) => (on ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg");
     const buttons = h_flex().mt(8).gap(6).flex_wrap().items_center();
     if (blocked.length) buttons.child(btn("blocked", "Blocked", blocked.length, bOpen, chev(bOpen), (_e, cx2) => { this.wfBlockedOpen = !bOpen; cx2.notify(); }));
-    if (d.map.fog.length) buttons.child(btn("fog", "Not yet specified", d.map.fog.length, fOpen, chev(fOpen), (_e, cx2) => { this.wfFogOpen = !fOpen; cx2.notify(); }));
+    if (d.map.fog.length) buttons.child(btn("fog", "Not yet specified", d.map.fog.length, false, "mods/ranch-session/panel-right.svg", () => this.openActivityCard({
+      heading: "Not yet specified", title: shortName(d), cwd: this.wf.cwd,
+      items: d.map.fog.map((f) => { const k = f.indexOf(":"); return { stamp: "", status: "pending", title: (k > 0 ? f.slice(0, k) : f).trim(), gist: k > 0 ? f.slice(k + 1).trim() : "", file: `${d.dir}/map.md` }; }),
+    })));
     if (tl.length) buttons.child(btn("activity", "Activity", tl.length, false, "mods/ranch-session/panel-right.svg", () => this.openActivity(d, tl, shortName(d))));
     if (blocked.length || d.map.fog.length || tl.length) card.child(buttons);
     if (bOpen) group("Blocked", blocked, t.dim, (it) => (it.waitsOnTitles.length ? `waits on ${it.waitsOnTitles[0]}${it.waitsOnTitles.length > 1 ? ` +${it.waitsOnTitles.length - 1}` : ""}` : ""));
@@ -2100,8 +2103,21 @@ export default class RanchSession extends View {
       const file = dec.link && !/^[a-z]+:/i.test(dec.link) ? `${d.dir}/${dec.link}` : `${d.dir}/map.md`;
       return { no: dec.no ?? null, stamp: stampLabel(dec.at, dec.timed), title: name, gist: k > 0 ? dec.text.slice(k + 2) : "", file };
     });
-    openOverlay({ mod: "ranch-session", kind: "popup", width: W, height: 0.8, at: { x, y: 52 * z },
-      props: { activity: { title, cwd: this.wf.cwd, items } } });
+    this.openActivityCard({ title, cwd: this.wf.cwd, items });
+  }
+
+  /** Opens a task list as an Activity card beside the panel, newest first. */
+  openTaskActivity(tasks, title) {
+    const word = { completed: "Done", in_progress: "Working", pending: "Open", cancelled: "Cancelled" };
+    const items = [...tasks].reverse().map((x) => ({ no: `#${x.id}`, stamp: "", status: x.status, when: word[x.status] ?? x.status, title: x.title, gist: "" }));
+    this.openActivityCard({ title, items, heading: "Task activity" });
+  }
+
+  openActivityCard(activity) {
+    const z = Number(settings()?.zoom) || 1;
+    const W = 400;
+    const x = Math.max(8, (this.vw ?? 1400 * z) - (this.size?.width ?? 360 * z) - (W + 14) * z);
+    openOverlay({ mod: "ranch-session", kind: "popup", width: W, height: 0.8, at: { x, y: 52 * z }, props: { activity } });
   }
 
   /** The Activity card: decisions as a timeline, grouped by day, newest first. */
@@ -2114,30 +2130,34 @@ export default class RanchSession extends View {
     a.items.forEach((it, i) => {
       const m = /^(.*?)\s(\d{1,2}:\d{2})$/.exec(it.stamp);
       const thisDay = m ? m[1] : it.stamp;
-      if (thisDay !== day) {
+      if (it.stamp && thisDay !== day) {
         day = thisDay;
         list.child(div().mt(i ? 14 : 8).mb(6).text_size(11.5).font_semibold().text_color(t.dim).child(day || "Undated"));
       }
       const next = a.items[i + 1];
       const nextDay = next ? (/^(.*?)\s\d{1,2}:\d{2}$/.exec(next.stamp)?.[1] ?? next.stamp) : null;
-      const last = !next || nextDay !== day;
+      const last = !next || (it.stamp ? nextDay !== day : false);
+      const dotColor = it.status === "in_progress" ? t.working : it.status === "pending" || it.status === "cancelled" ? null : t.done;
       list.child(div().id(`act-${i}`).relative().ml(5).pl(16).pb(last ? 0 : 14).min_w(0)
         .when(!last, (el) => el.border_l(1).border_color(t.dim))
-        .child(div().absolute().left(last ? -4.5 : -5.5).top(4).size(9).rounded(5).bg(t.done))
-        .child(v_flex().id(`act-body-${i}`).gap(3).min_w(0).px(6).py(4).rounded(6).cursor_pointer().hover((h) => h.bg(t.hover))
-          .on_click(() => {
+        .child(div().absolute().left(last ? -4.5 : -5.5).top(4).size(9).rounded(5)
+          .when(Boolean(dotColor), (el) => el.bg(dotColor))
+          .when(!dotColor, (el) => el.bg(t.background).border(1.5).border_color(t.dim)))
+        .child(v_flex().id(`act-body-${i}`).gap(3).min_w(0).px(6).py(4).rounded(6)
+          .when(Boolean(it.file), (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click(() => {
             run("tab.new", { name: it.title, mod: "wayfinder-doc", props: { path: absPath(a.cwd, it.file), title: it.title } });
             close();
-          })
+          }))
           .child(h_flex().gap(6).items_center()
             .when(Boolean(it.no), (el) => el.child(this.idChip(t, it.no)))
-            .when(Boolean(m), (el) => el.child(div().text_size(11).text_color(t.dim).child(m[2]))))
+            .when(Boolean(m), (el) => el.child(div().text_size(11).text_color(t.dim).child(m[2])))
+            .when(Boolean(it.when), (el) => el.child(div().text_size(11).text_color(it.status === "in_progress" ? t.working : t.dim).child(it.when))))
           .child(div().text_size(13).font_medium().text_color(t.foreground).child(it.title))
           .when(Boolean(it.gist), (el) => el.child(div().text_size(12).text_color(t.muted).min_w(0).child(it.gist)))));
     });
     return v_flex().id("activity-card").size_full().bg(t.background).text_color(t.foreground)
       .child(h_flex().flex_none().mx(18).pt(16).pb(12).gap(8).items_center().min_w(0).border_b(1).border_color(t.border)
-        .child(div().flex_none().text_size(15).font_semibold().child("Activity"))
+        .child(div().flex_none().text_size(15).font_family("Helvetica Neue").font_weight(700).child(a.heading ?? "Activity"))
         .child(this.countChip(t, String(a.items.length)))
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(a.title ?? ""))
         .child(div().id("activity-close").size(22).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim)
@@ -2187,6 +2207,13 @@ export default class RanchSession extends View {
     // list stopped changing.
     if (read && parsed?.ok && parsed.store.missed_turns > 0) {
       head.child(this.pill(t, "no task updates", "blocked"));
+    }
+    if (read && parsed?.ok && parsed.store.tasks.length) {
+      const all = parsed.store.tasks;
+      head.child(div().id(`tasks-activity-${addr}`).size(22).flex_none().flex().items_center().justify_center().rounded(5)
+        .text_color(t.dim).cursor_pointer().hover((h) => h.bg(t.hover).text_color(t.foreground))
+        .on_click(() => this.openTaskActivity(all, label))
+        .child(svg("mods/ranch-session/panel-right.svg").size(13)));
     }
     head.child(
       h_flex()
@@ -2295,7 +2322,11 @@ export default class RanchSession extends View {
     if (lc.flag) {
       card.child(div().text_size(10.5).text_color(t.muted).child("Paused \u00b7 picks up when the agent continues"));
     }
-    card.child(this.taskList(t, tasks, addr, paused));
+    // Only what is still open; with nothing open, the last task finished. The whole list is in Activity.
+    const openTasks = tasks.filter((x) => x.status === "pending" || x.status === "in_progress");
+    const lastDone = [...tasks].reverse().find((x) => x.status === "completed");
+    const visible = openTasks.length ? openTasks : lastDone ? [lastDone] : [];
+    if (visible.length) card.child(this.taskList(t, visible, addr, paused));
     return card;
   }
 
