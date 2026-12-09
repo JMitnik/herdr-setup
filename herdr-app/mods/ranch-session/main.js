@@ -2076,7 +2076,7 @@ export default class RanchSession extends View {
     if (frontier.length) card.child(v_flex().mt(4).gap(4).children(frontier.map((it) => v_flex().id(`wf-${it.id}`).gap(3).px(2).py(3).rounded(5).min_w(0)
       .cursor_pointer().hover((h) => h.bg(t.hover)).on_click(() => this.openWayfinderDoc(it.file, it.title))
       .child(h_flex().gap(8).items_start().min_w(0)
-        .child(div().flex_none().mt(6).size(8).rounded(4).bg(t.working))
+        .child(div().flex_none().mt(4).size(11).rounded(6).border(1.5).border_color(t.dim))
         .when(Boolean(ticketNo(it.id)), (el) => el.child(div().flex_none().mt(2).child(this.idChip(t, ticketNo(it.id)))))
         .child(v_flex().flex_1().min_w(0).gap(4)
           .child(div().text_size(13).text_color(t.foreground).child(it.title))
