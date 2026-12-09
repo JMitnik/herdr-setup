@@ -960,13 +960,14 @@ export default class RanchSession extends View {
     const outcome = this.outcomeCard(t, s);
     if (outcome) frame.child(outcome);
     const wfData = this.wfEnsure(s, cx);
-    // Last Run | Wayfinder | Tasks | Sub-agents (Wayfinder only with a map near the cwd).
+    // Wayfinder | Tasks | Sub-agents: Wayfinder only with a map near the cwd, Sub-agents only while one runs.
+    const subs = this.subCounts(s);
     let tab = this.wfPref(s.tab?.id).tab ?? "tasks";
-    if (!["lastrun", "wayfinder", "tasks", "subagents"].includes(tab) || (tab === "wayfinder" && !wfData)) tab = "tasks";
+    if (!["wayfinder", "tasks", "subagents"].includes(tab) || (tab === "wayfinder" && !wfData) || (tab === "subagents" && !subs.running)) tab = "tasks";
     const body = v_flex().id("ranch-session-body").flex_shrink(1).min_h(0).overflow_y_scrollbar();
     this.fillTab(body, t, s, set, tab, cx);
     const block = v_flex().id("ranch-session-block").flex_shrink(1).min_h(0)
-      .child(this.panelTabs(t, s, tab, !!wfData))
+      .child(this.panelTabs(t, s, tab, !!wfData, subs))
       .child(body);
     return frame.child(div().flex_1().min_h(0)).child(block);
   }
@@ -1852,21 +1853,34 @@ export default class RanchSession extends View {
   }
 
   /** The Last Run | Wayfinder | Tasks | Sub-agents switch. */
-  panelTabs(t, s, current, withWayfinder) {
-    const tab = (id, label) => {
+  /** The chosen agent's sub-agents: how many run and how many are done (as subsCard counts them). */
+  subCounts(s) {
+    if (!s.chosen) return { running: 0, done: 0 };
+    const herdrSubs = terminals().filter((k) => k.parent === s.chosen.address && k.state === "live");
+    const nested = new Set(herdrSubs.map((k) => k.address));
+    const main = this.mainTasks(s).parsed;
+    const storeSubs = (main?.ok ? main.store.subagents : []).filter((sub) => !sub.parent_terminal || !nested.has(sub.parent_terminal));
+    let running = 0, done = 0;
+    for (const k of herdrSubs) { const st = this.subAgentStatus(k); if (st === "working") running++; else if (st === "done") done++; }
+    for (const sub of storeSubs) { if (sub.status === "running") running++; else done++; }
+    return { running, done };
+  }
+
+  panelTabs(t, s, current, withWayfinder, subs = { running: 0, done: 0 }) {
+    const tab = (id, label, count = "") => {
       const on = current === id;
       return div().id(`ptab-${id}`).px(10).h(26).flex().items_center().cursor_pointer().text_size(12)
         .font_medium()
         .text_color(on ? t.foreground : t.dim)
         .border_b(2).border_color(on ? t.foreground : "#00000000")
         .on_click((_e, cx2) => { this.wfSetPref(s.tab?.id, { tab: id }); cx2.notify(); })
-        .child(label);
+        .child(label)
+        .when(Boolean(count), (el) => el.child(div().ml(5).text_size(11).font_normal().text_color(t.dim).child(count)));
     };
     return h_flex().flex_none().px(6).border_t(1).border_b(1).border_color(t.border).bg(t.background)
-      .child(tab("lastrun", "Last Run"))
       .when(withWayfinder, (el) => el.child(tab("wayfinder", "Wayfinder")))
       .child(tab("tasks", "Tasks"))
-      .child(tab("subagents", "Sub-agents"));
+      .when(subs.running > 0, (el) => el.child(tab("subagents", "Sub-agents", `${subs.running} running${subs.done ? ` · ${subs.done} done` : ""}`)));
   }
 
   wayfinderCard(t, s, cx) {
