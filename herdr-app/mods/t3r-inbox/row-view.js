@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popup } from "gpui-base";
-import { settings, props, shared } from "herdr";
+import { settings, props, shared, openOverlay } from "herdr";
 import { namer } from "./name.js";
 import { projectMark } from "./project.js";
 import { glow, tip, tipMark, keyOf } from "./tip.js";
@@ -48,6 +48,8 @@ export function inboxRowView(view, t, model, actions, drag) {
     const labels = model.term?.get(a.address)?.labels;
     return labels?.["ranch.outcome"] === "input" ? String(labels?.["ranch.blocker"] ?? "").trim() : "";
   };
+  // A chat's project (Ranch, label ranch.project).
+  const chatProject = (a) => String(model.term?.get(a.address)?.labels?.["ranch.project"] ?? "").trim();
   // A chat's tags, from its terminal's ranch.tags label (ranch-tasks tags).
   const chatTags = (a) => String(model.term?.get(a.address)?.labels?.["ranch.tags"] ?? "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 6);
   const checkouts = view.worktrees.frame();
@@ -223,7 +225,14 @@ export function inboxRowView(view, t, model, actions, drag) {
         .child(avatar(a.space, a.space_name, 16))
         // Lifted, a pin keeps its glyph only while it stays among the pins.
         .when(pins.includes(a.address) && (!ghost || plan?.section === "pinned" || !plan), (el) => el.child(pin(a, ghost)))
-        .child(div().flex_1().min_w(0).truncate().child(a.space_name ?? ""))
+        // Space / project (Ranch, label ranch.project); a click on the project changes it.
+        .child(h_flex().flex_1().min_w(0).gap(4).items_center()
+          .child(div().flex_shrink(chatProject(a) ? 0 : 1).min_w(0).truncate().child(a.space_name ?? ""))
+          .when(Boolean(chatProject(a)), (el) => el.child(div().flex_none().child("/"))
+            .child(div().id(`proj-${a.address}`).min_w(0).truncate().font_medium().text_color(t.muted).rounded(4)
+              .when(!ghost, (d) => d.cursor_pointer().hover((s) => s.text_color(t.foreground).underline())
+                .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "t3r-inbox", kind: "dialog", frame: "none", width: 384, props: { editProject: a.address } }); }))
+              .child(chatProject(a)))))
         .when(!ghost && Boolean(numberChip(a)), (el) => el.child(numberChip(a)))
         .child(corner))
       .child(h_flex().h(20).mt(4).gap(6).items_center()

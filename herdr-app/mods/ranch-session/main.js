@@ -18,6 +18,7 @@ import {
   shared,
   setShared,
   layout,
+  openOverlay,
   window as appWindow,
 } from "herdr";
 import { isViewerTab } from "./lib/file-viewer.js";
@@ -954,6 +955,8 @@ export default class RanchSession extends View {
         cx.notify();
       });
     frame.child(this.header(t, s));
+    const project = this.projectRow(t, s);
+    if (project) frame.child(project);
     const outcome = this.outcomeCard(t, s);
     if (outcome) frame.child(outcome);
     const wfData = this.wfEnsure(s, cx);
@@ -1063,6 +1066,22 @@ export default class RanchSession extends View {
         .child(svg("mods/ranch-session/x.svg").size(12))
     );
     return row;
+  }
+
+  /** The chosen chat's project (Ranch, label ranch.project), with a click to set or change it (t3r-inbox's Project dialog). */
+  projectRow(t, s) {
+    const address = s.chosen?.address;
+    if (!address || (s.chosen.app && s.chosen.app !== "claude-code")) return null;
+    const name = String(terminals().find((k) => k.address === address)?.labels?.["ranch.project"] ?? "").trim();
+    const edit = () => openOverlay({ mod: "t3r-inbox", kind: "dialog", frame: "none", width: 384, props: { editProject: address } });
+    return h_flex().h(32).flex_none().px(12).gap(6).items_center().min_w(0).border_b(1).border_color(t.border).text_size(12)
+      .child(div().flex_none().text_color(t.dim).child(s.space?.name ? `${s.space.name} /` : "Project"))
+      .child(div().id("session-project").min_w(0).px(6).h(22).flex().items_center().rounded(5).cursor_pointer().truncate()
+        .when(Boolean(name), (el) => el.font_medium().text_color(t.foreground))
+        .when(!name, (el) => el.text_color(t.dim))
+        .hover((h) => h.bg(t.hover).text_color(t.foreground))
+        .on_click(edit)
+        .child(name || "Set project…"));
   }
 
   /** Completed/total across the chosen agent's tasks and its sub-agents'. */
