@@ -415,7 +415,9 @@ export default class Inbox extends View {
     if (JSON.stringify(order) !== JSON.stringify(seen)) localStorage.setItem("projects.order", JSON.stringify(order));
     const projects = order.slice(-4).map((name) => {
       const mine = openChats.filter((a) => projectOf(a) === name), outcome = (a) => term.get(a.address)?.labels?.["ranch.outcome"];
-      return { name, count: mine.length, working: mine.some((a) => working(a)), blocked: mine.some((a) => outcome(a) === "blocked"), input: mine.some((a) => outcome(a) === "input") };
+      // news: a chat in it finished while you weren't looking (Herdr "done") or waits on you (Herdr "blocked"), snoozed ones aside.
+      const news = mine.filter((a) => !hidden(a) && (state(a) === "done" || state(a) === "blocked")).length;
+      return { name, count: mine.length, news, working: mine.some((a) => working(a)), blocked: mine.some((a) => outcome(a) === "blocked"), input: mine.some((a) => outcome(a) === "input") };
     });
     const said = JSON.stringify(projects);
     if (said !== this.projectsSaid) { this.projectsSaid = said; setShared("ranch.projects", projects); }
