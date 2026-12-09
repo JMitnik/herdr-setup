@@ -9,6 +9,7 @@
 // where it was, marked Woke until looked at. It shows meanwhile while it needs the person; a failure, a new turn in
 // view, Wake, a pin or Settle ends it.
 
+import { forkChat, newChatHere } from "./fork.js";
 import { View } from "gpui-kit";
 import { v_flex, InputState, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, theme, shared, setShared, setAgentOrder, props, nextCommand, settings, layout, window } from "herdr";
@@ -128,6 +129,9 @@ export default class Inbox extends View {
         else if (command.startsWith("clear:")) this.clearSettled(command.slice("clear:".length), cx);
         else if (command.startsWith("custom-snooze:")) this.customSnooze(command.slice("custom-snooze:".length), cx);
         else if (command === "undo") this.undo(cx);
+        // Fork this chat / New chat here (palette, and the right-click menu with the chat's terminal): see fork.js.
+        else if (command === "fork" || command.startsWith("fork:")) forkChat(command.slice("fork:".length) || null);
+        else if (command === "new-chat" || command.startsWith("new-chat:")) newChatHere(command.slice("new-chat:".length) || null);
         // `t3r-inbox.project:<n>` (ctrl+1..5): 1 is every chat, 2.. the open projects in the footer's order.
         else if (command.startsWith("project:")) {
           const n = Number(command.slice("project:".length)), list = shared("ranch.projects") ?? [];

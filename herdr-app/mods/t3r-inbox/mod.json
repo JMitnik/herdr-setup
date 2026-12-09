@@ -1,5 +1,17 @@
 {
   "place": "none",
   "title": "Inbox",
-  "focusable": true
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Fork this chat",
+      "command": "t3r-inbox.fork",
+      "words": "fork branch copy duplicate claude chat agent session new tab"
+    },
+    {
+      "title": "New chat here",
+      "command": "t3r-inbox.new-chat",
+      "words": "new claude chat agent terminal tab same folder start"
+    }
+  ]
 }

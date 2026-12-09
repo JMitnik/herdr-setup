@@ -70,6 +70,7 @@ function runHook(agent, apply) {
     }
     const next = updateStore(agent, (store) => {
       const out = apply(store, payload);
+      if (payload.hook_event_name === "SessionStart") inheritFork(out, payload);
       // Reducers surface anomalies (e.g. TaskUpdate for an unknown id, I1)
       // as hook_error: log one line and never persist it.
       if (typeof out?.hook_error === "string") {
@@ -448,6 +449,38 @@ function runSessionOf(args) {
 }
 
 /**
+ * `ranch-tasks fork <terminal>`: prints the shell command that forks the
+ * Claude chat in a Herdr terminal: the same conversation under a new session
+ * id (`claude --resume <id> --fork-session`). RANCH_FORK_OF lets the fork's
+ * SessionStart hook take over the chat's project and tags.
+ * Used as `eval "$(ranch-tasks fork <terminal>)"` in a new tab.
+ */
+function runFork(args) {
+  const terminal = String(args[0] ?? "");
+  let session = null;
+  try {
+    if (/^[A-Za-z0-9_-]+$/.test(terminal)) session = JSON.parse(readFileSync(terminalPath(homeDir(), terminal), "utf8"))?.session ?? null;
+  } catch {}
+  if (typeof session !== "string" || !/^[0-9a-f-]{8,}$/i.test(session)) {
+    console.log("echo 'ranch: no Claude chat to fork in that terminal'; exec \"${SHELL:-/bin/zsh}\" -l");
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`export RANCH_FORK_OF=${session}; exec claude --resume ${session} --fork-session`);
+}
+
+/** A fork's first SessionStart: take over the parent chat's project and tags when it has none of its own. */
+function inheritFork(store, payload) {
+  const parent = process.env.RANCH_FORK_OF;
+  if (!parent || !/^[0-9a-f-]{8,}$/i.test(parent) || parent === payload?.session_id || !store?.session) return;
+  let from = null;
+  try { from = JSON.parse(readFileSync(sessionPath(homeDir(), parent), "utf8"))?.session ?? null; } catch {}
+  if (!from) return;
+  if (!store.session.project && from.project) store.session.project = normalizeProject(from.project);
+  if (!(store.session.tags?.length) && from.tags?.length) store.session.tags = normalizeTags(from.tags);
+}
+
+/**
  * `ranch-tasks reopen <session>`: prints the shell command that brings a saved
  * chat back: `claude attach <job>` while its background job still runs, else
  * `claude --resume <session>`. Used as `eval "$(ranch-tasks reopen <id>)"`.
@@ -729,7 +762,7 @@ function humanUpdate(result) {
 }
 
 const USAGE =
-  'usage: ranch-tasks <claude|codex|pi|antigravity|plan "<status>: <title>" ...|summary "<line>" ...|project [<name>|clear]|outcome <done|pending|input|blocked> "<line>" ["<next step>"]|doctor [--json]|install [--yes] [--no-instructions] [--agents claude,codex,opencode,pi,antigravity]|uninstall [--yes]|status [--json]|update [check] [--yes] [--json]|gc>';
+  'usage: ranch-tasks <claude|codex|pi|antigravity|plan "<status>: <title>" ...|summary "<line>" ...|project [<name>|clear]|fork <terminal>|outcome <done|pending|input|blocked> "<line>" ["<next step>"]|doctor [--json]|install [--yes] [--no-instructions] [--agents claude,codex,opencode,pi,antigravity]|uninstall [--yes]|status [--json]|update [check] [--yes] [--json]|gc>';
 
 export async function main(argv) {
   const [command = "", ...rest] = argv ?? [];
@@ -782,6 +815,10 @@ export async function main(argv) {
   }
   if (command === "reopen") {
     runReopen(rest);
+    return;
+  }
+  if (command === "fork") {
+    runFork(rest);
     return;
   }
   if (command === "install") {

@@ -102,6 +102,8 @@ function agentItems(address) {
       ...(rename ? [["Rename", "tab.rename", { id: a.tab }]] : []),
       // Ranch: a Claude chat's tags, edited in the Inbox's Tags dialog.
       ...(a && a.app === "claude-code" ? [["Project…", "edit-project", { address }], ["Tags…", "edit-tags", { address }]] : []),
+      // Fork: the same conversation in a new tab; New chat here: a fresh claude in this chat's folder (t3r-inbox/fork.js).
+      ...(a && a.app === "claude-code" ? [["Fork chat", `t3r-inbox.fork:${address}`, {}], ["New chat here", `t3r-inbox.new-chat:${address}`, {}]] : []),
       ["Copy address", "copy", { text: address }],
       ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: address }]] : []),
     ],
@@ -198,7 +200,7 @@ function items(p, git) {
 // time, drawn as the card's menu draws them, with none.
 function menuIcon(command, label, args) {
   if (command === "snooze-preset" || command === "custom-snooze") return null;
-  const name = command === "edit-project" ? "folder-kanban" : command === "edit-tags" ? "tag" : command === "copy" ? "copy" : command.startsWith("t3-tabs.settle") ? (label === "Settle" ? "check" : "undo") : command.startsWith("t3-tabs.pin:") ? "pin"
+  const name = command.startsWith("t3r-inbox.fork:") ? "git-branch" : command.startsWith("t3r-inbox.new-chat:") ? "plus" : command === "edit-project" ? "folder-kanban" : command === "edit-tags" ? "tag" : command === "copy" ? "copy" : command.startsWith("t3-tabs.settle") ? (label === "Settle" ? "check" : "undo") : command.startsWith("t3-tabs.pin:") ? "pin"
     : command.startsWith("t3-tabs.unpin:") ? "pin-off" : command === "snooze" ? "alarm-clock" : command.startsWith("t3-tabs.wake:") ? "alarm-clock-off"
     : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "space.new" && args?.folder ? "folder"
     : command.endsWith(".new") ? "plus" : command === "worktree" ? (args?.action === "remove" ? "x" : "git-branch") : command.startsWith("t3-spaces.reconnect:") ? "server"
