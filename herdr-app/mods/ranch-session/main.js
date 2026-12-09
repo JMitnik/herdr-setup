@@ -965,12 +965,13 @@ export default class RanchSession extends View {
     const body = v_flex().id("ranch-session-body").flex_1().min_h(0).overflow_y_scrollbar().pb(16);
     if (!s.tab) return frame.child(body.child(this.emptySection(t, "Session", "No tab focused.")));
     if (s.inTab.length > 1) body.child(div().px(14).pt(12).child(this.picker(t, s)));
+    const wfData = this.wfEnsure(s, cx);
+    const wfOff = Boolean(this.wfPref(s.tab?.id).off);
     if (s.chosen) {
-      body.child(this.detailsSection(t, s));
+      body.child(this.detailsSection(t, s, wfData, wfOff));
       body.child(this.statusSection(t, s) ?? this.emptySection(t, "Status", "Nothing reported yet."));
     } else body.child(this.emptySection(t, "Agent", "No agent in this tab."));
-    const wfData = this.wfEnsure(s, cx);
-    if (wfData) body.child(this.wayfinderCard(t, s, cx));
+    if (wfData && !wfOff) body.child(this.wayfinderCard(t, s, cx));
     if (s.chosen && set.session.tasks) body.child(this.tasksCard(t, s, null));
     if (s.chosen) {
       const subs = this.subsCard(t, s);
@@ -1044,7 +1045,7 @@ export default class RanchSession extends View {
   }
 
   /** Key-value rows: project, what it waits on, tags, folder, agent. */
-  detailsSection(t, s) {
+  detailsSection(t, s, wf = null, wfOff = false) {
     const labels = this.labelsOf(s);
     const project = String(labels["ranch.project"] ?? "").trim();
     const tags = String(labels["ranch.tags"] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -1075,6 +1076,29 @@ export default class RanchSession extends View {
       const home = /^\/(Users|home)\/[^/]+/;
       const parent = s.cwd.replace(home, "~").split(/[\\/]/).slice(0, -1).join("/");
       sec.child(row("folder", "Folder", parts[parts.length - 1] ?? s.cwd, { icon: "mods/ranch-session/folder.svg", extra: parent }));
+    }
+    if (wf) {
+      const name = (m) => m.map.title.replace(/\s*[\u2013-].*$/, "").slice(0, 26);
+      const decided = (m) => `${m.tickets.filter((x) => x.state === "closed").length}/${m.tickets.length} decided`;
+      const pickOpen = this.wfMapOpen ?? false;
+      sec.child(row("wayfinder", "Wayfinder", wfOff ? "Off" : name(wf), {
+        icon: pickOpen ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg",
+        valueColor: wfOff ? t.dim : t.foreground, extra: wfOff ? "" : decided(wf),
+        onClick: (_e, cx2) => { this.wfMapOpen = !pickOpen; cx2.notify(); },
+      }));
+      if (pickOpen) {
+        const pick = (id, label, on, extra, patch) => h_flex().id(`wf-pick-${id}`).gap(7).items_center().h(26).px(6).rounded(5).cursor_pointer()
+          .hover((h) => h.bg(t.hover))
+          .on_click((_e, cx2) => { this.wfSetPref(s.tab?.id, patch); this.wfMapOpen = false; cx2.notify(); })
+          .child(div().flex_none().size(6).rounded(3).bg(on ? t.done : "#00000000"))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(on ? t.foreground : t.muted).child(label))
+          .when(Boolean(extra), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(extra)));
+        sec.child(v_flex().ml(92).mb(4).gap(1).p(3).rounded(6).bg(t.raised).border(1).border_color(t.border)
+          .children([
+            ...wf.all.map((m) => pick(m.dir, name(m), !wfOff && m.dir === wf.dir, decided(m), { map: m.dir, off: false })),
+            pick("off", "Off", wfOff, "", { off: true }),
+          ]));
+      }
     }
     const pic = this.programIcon(s.chosen.program, 14, t.foreground);
     sec.child(h_flex().id("det-agent").gap(8).items_center().min_w(0).h(28).text_size(13)
@@ -2022,28 +2046,11 @@ export default class RanchSession extends View {
     const total = d.tickets.length;
     const typeWord = { grilling: "grilling", research: "research", prototype: "prototype", task: "task" };
     const shortName = (m) => m.map.title.replace(/\s*[\u2013-].*$/, "").slice(0, 26);
-    const many = d.all.length > 1;
-    const mapOpen = many && (this.wfMapOpen ?? false);
     const head = h_flex().gap(8).items_center().justify_between().min_w(0)
-      .child(h_flex().id("wf-map-trigger").gap(6).items_center().min_w(0).h(20).px(4).rounded(4)
-        .when(many, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx2) => { this.wfMapOpen = !mapOpen; cx2.notify(); }))
-        .child(this.cardTitle(t, "Wayfinder"))
-        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(shortName(d)))
-        .when(many, (el) => el.child(svg(mapOpen ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg").size(10).flex_none().text_color(t.dim))))
+      .child(this.cardTitle(t, "Wayfinder"))
       .child(this.countChip(t, `${closed.length}/${total} decided`));
     const card = this.cardShell(t).child(head);
     if (!open) return card;
-    if (mapOpen) {
-      card.child(v_flex().gap(1).p(3).rounded(6).bg(t.raised).border(1).border_color(t.border).children(d.all.map((m) => {
-        const on = m.dir === d.dir;
-        const done = m.tickets.filter((x) => x.state === "closed").length;
-        return h_flex().id(`wf-map-${m.dir}`).gap(6).items_center().h(24).px(6).rounded(4).cursor_pointer().hover((h) => h.bg(t.hover))
-          .on_click((_e, cx2) => { this.wfSetPref(s.tab?.id, { map: m.dir }); this.wfMapOpen = false; cx2.notify(); })
-          .child(div().flex_none().size(6).rounded(3).bg(on ? t.done : "#00000000"))
-          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(on ? t.foreground : t.muted).child(shortName(m)))
-          .child(div().flex_none().text_size(10.5).text_color(t.dim).child(`${done}/${m.tickets.length} decided`));
-      })));
-    }
     // Progress bar: closed | claimed | frontier | blocked.
     card.child(h_flex().gap(2).h(5)
       .children([[closed.length, t.done], [claimed.length + front.length, t.working], [blocked.length, t.hover]]
@@ -2071,10 +2078,11 @@ export default class RanchSession extends View {
       .child(h_flex().gap(8).items_start().min_w(0)
         .child(div().flex_none().mt(6).size(8).rounded(4).bg(t.working))
         .when(Boolean(ticketNo(it.id)), (el) => el.child(div().flex_none().mt(2).child(this.idChip(t, ticketNo(it.id)))))
-        .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(it.title)))
-      .when(Boolean(it.type), (el) => el.child(h_flex().pl(16)
-        .child(div().flex_none().h(18).px(7).rounded(9).border(1).border_color(t.border).flex().items_center()
-          .text_size(11).text_color(t.muted).child(typeWord[it.type] ?? it.type)))))));
+        .child(v_flex().flex_1().min_w(0).gap(4)
+          .child(div().text_size(13).text_color(t.foreground).child(it.title))
+          .when(Boolean(it.type), (el) => el.child(h_flex()
+            .child(div().flex_none().h(18).px(7).rounded(9).border(1).border_color(t.border).flex().items_center()
+              .text_size(11).text_color(t.muted).child(typeWord[it.type] ?? it.type)))))))));
     const tl = d.map.decisions.length ? decisionTimeline(d.map, d.tickets) : [];
     const bOpen = blocked.length > 0 && (this.wfBlockedOpen ?? false);
     const fOpen = false; // Not yet specified opens as a card beside the panel
