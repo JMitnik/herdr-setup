@@ -1100,7 +1100,7 @@ export default class RanchSession extends View {
           .child(div().size(7).rounded(4).bg(color)).child(label)))
       .when(Boolean(o.text), (el) => el.child(div().id("status-text").text_size(13).text_color(t.foreground).min_w(0).child(o.text.split("\n")[0])))
       .when(Boolean(o.next), (el) => el.child(h_flex().id("status-next").gap(5).items_start().text_size(13).text_color(t.foreground).min_w(0)
-        .child(div().flex_none().font_semibold().child("Next:"))
+        .child(div().flex_none().text_size(13).font_family("Helvetica Neue").font_weight(700).text_color(t.foreground).child("Next:"))
         .child(div().flex_1().min_w(0).child(o.next))))
       .when(Boolean(age), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`${age} ago via Ranch`)));
   }
