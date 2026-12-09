@@ -75,7 +75,7 @@
   },
   "sheet-side": {
     "agents.js": "e7ab650aab117305",
-    "main.js": "40445c42b0aca970",
+    "main.js": "2876e2045f1ada6a",
     "menus.js": "4bfcfb749a5ebf8c",
     "mod.json": "433fbf9dfa3e359a",
     "sidebar.js": "b919a71e3a9eccdf",
@@ -84,7 +84,7 @@
   "sheet-tabs": {
     "foot-left.svg": "5817a9fa52daf98b",
     "foot-right.svg": "c2a440c95cfa7bea",
-    "main.js": "bde25596506e0404",
+    "main.js": "83759995f91107bf",
     "mod.json": "9e09d5ce742a7439",
     "preview.svg": "453d5ec32c214da1",
     "sidebar.js": "b919a71e3a9eccdf"
@@ -379,7 +379,7 @@
     "git-branch.svg": "4755be35a17a666b",
     "git-compare.svg": "695c80dd79512403",
     "layers.svg": "10b2f6a8868f3320",
-    "main.js": "7449619c284351c5",
+    "main.js": "ce4d31a79196bc59",
     "minus.svg": "9f34bc47ac7d5194",
     "mod.json": "433fbf9dfa3e359a",
     "monitor.svg": "dfa84aaf3437b005",

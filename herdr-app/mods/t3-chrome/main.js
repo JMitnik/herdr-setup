@@ -145,14 +145,14 @@ export default class WorkspaceChrome extends View {
       .role("button").accessibility_label(label).on_hover(glow(this, id))
       .on_click((_e, cx) => { this.hot = null; action(); cx.notify(); }).child(body), 8));
     return h_flex().id("project-dots").flex_1().min_w(0).gap(2).items_center().justify_center()
-      .child(slot("project-all", "All chats", !active, svg("mods/t3-chrome/icons/inbox.svg").size(16).text_color(!active ? t.foreground : t.muted), pick(null)))
+      .child(slot("project-all", "All chats  ⌃1", !active, svg("mods/t3-chrome/icons/inbox.svg").size(16).text_color(!active ? t.foreground : t.muted), pick(null)))
       .children(projects.map((p, i) => {
         const on = active === p.name, c = hue(p.name);
         const why = p.input ? " · needs your input" : p.blocked ? " · blocked" : p.working ? " · working" : "";
         const dot = div().relative().size(16).rounded_full().flex().items_center().justify_center().bg(on ? c : alpha(c, "40"))
           .text_size(9.5).font_bold().text_color(on ? "#ffffff" : c).child(p.name.slice(0, 1).toUpperCase())
           .when(p.input || p.blocked, (el) => el.child(div().absolute().top(-2).right(-2).size(6).rounded_full().border(1).border_color(t.chrome).bg(p.input ? "#b7791f" : t.blocked)));
-        return slot(`project-${i}`, `${p.name} (${p.count} chat${p.count === 1 ? "" : "s"}${why})`, on, dot, pick(p.name));
+        return slot(`project-${i}`, `${p.name} (${p.count} chat${p.count === 1 ? "" : "s"}${why})  ⌃${i + 2}`, on, dot, pick(p.name));
       }));
   }
 

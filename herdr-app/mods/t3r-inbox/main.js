@@ -128,6 +128,12 @@ export default class Inbox extends View {
         else if (command.startsWith("clear:")) this.clearSettled(command.slice("clear:".length), cx);
         else if (command.startsWith("custom-snooze:")) this.customSnooze(command.slice("custom-snooze:".length), cx);
         else if (command === "undo") this.undo(cx);
+        // `t3r-inbox.project:<n>` (ctrl+1..5): 1 is every chat, 2.. the open projects in the footer's order.
+        else if (command.startsWith("project:")) {
+          const n = Number(command.slice("project:".length)), list = shared("ranch.projects") ?? [];
+          const name = n <= 1 ? null : list[n - 2]?.name;
+          if (n <= 1 || name) { setShared("ranch.project.active", name ?? null); this.limit = FIRST; cx.notify(); }
+        }
         // pane.go onto this list (mod.json's "focusable"): the keyboard starts at Search.
         else if (command === "focus") {
           const previous = /** @type {any} */ (this).fs.last;
