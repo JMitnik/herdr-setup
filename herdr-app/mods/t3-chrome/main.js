@@ -122,12 +122,41 @@ export default class WorkspaceChrome extends View {
         .child(h_flex().id("footer-buttons").flex_none().gap(GROUP_GAP).items_center()
           .child(button("settings", "mods/t3-chrome/icons/settings.svg", "Settings", () => run("app.settings"), "app.settings"))
           .child(button("t3-settings", "mods/t3-chrome/icons/sliders-horizontal.svg", "Herdr T3 settings", () => run("t3-tabs.settings"), "t3-tabs.settings")))
-        .child(notice || div().flex_1())
+        .child(notice || this.projectDots(t))
         .when(Boolean(ready), el => el.child(tip(this, t, "app-update", `Update ${ready} downloaded. Click to restart`, stop(this, t, "app-update", div().id("app-update").h(32).px(12).flex_none().flex().items_center()
           .rounded_full().bg(alpha(t.accent, "26")).text_size(12).text_color(t.accent).hover(s => s.bg(alpha(t.accent, "40"))).on_hover(glow(this, "app-update"))
           .role("button").accessibility_label(`Restart into Herdr ${ready}`)
           .on_click(() => run("app.update")).child("Update"), 16))))));
     }
+    return this.chromeTop(t);
+  }
+
+  // The sidebar's projects (Ranch, published by t3r-inbox as ranch.projects): the inbox, then a dot per open project, as
+  // Arc's spaces at the bottom of its sidebar. Picking one narrows the inbox to that project's chats; nothing shows while
+  // no chat has a project.
+  projectDots(t) {
+    const projects = shared("ranch.projects") ?? [], active = shared("ranch.project.active") ?? null;
+    if (!projects.length) return div().flex_1();
+    const colors = ["#7c5cff", "#0090ff", "#12a594", "#f76b15", "#d6409f", "#e5484d"];
+    const hue = (name) => colors[[...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % colors.length];
+    const pick = (name) => () => setShared("ranch.project.active", name);
+    const slot = (id, label, on, body, action) => tip(this, t, id, label, stop(this, t, id, h_flex().id(id).size(28).flex_none().items_center().justify_center().rounded(8)
+      .when(on, (el) => el.bg(alpha(t.foreground, "14"))).hover((s) => s.bg(alpha(t.foreground, "0f")))
+      .role("button").accessibility_label(label).on_hover(glow(this, id))
+      .on_click((_e, cx) => { this.hot = null; action(); cx.notify(); }).child(body), 8));
+    return h_flex().id("project-dots").flex_1().min_w(0).gap(2).items_center().justify_center()
+      .child(slot("project-all", "All chats", !active, svg("mods/t3-chrome/icons/inbox.svg").size(16).text_color(!active ? t.foreground : t.muted), pick(null)))
+      .children(projects.map((p, i) => {
+        const on = active === p.name, c = hue(p.name);
+        const why = p.input ? " · needs your input" : p.blocked ? " · blocked" : p.working ? " · working" : "";
+        const dot = div().relative().size(16).rounded_full().flex().items_center().justify_center().bg(on ? c : alpha(c, "40"))
+          .text_size(9.5).font_bold().text_color(on ? "#ffffff" : c).child(p.name.slice(0, 1).toUpperCase())
+          .when(p.input || p.blocked, (el) => el.child(div().absolute().top(-2).right(-2).size(6).rounded_full().border(1).border_color(t.chrome).bg(p.input ? "#b7791f" : t.blocked)));
+        return slot(`project-${i}`, `${p.name} (${p.count} chat${p.count === 1 ? "" : "s"}${why})`, on, dot, pick(p.name));
+      }));
+  }
+
+  chromeTop(t) {
     // Room for the macOS window buttons (layout traffic_lights), a place to drag the window, and the
     // sidebar toggle at its right edge; while the sidebar is hidden, t3-tabs shows it after the buttons.
     const inbox = inboxShown(), w = window();

@@ -101,7 +101,7 @@ function agentItems(address) {
     [
       ...(rename ? [["Rename", "tab.rename", { id: a.tab }]] : []),
       // Ranch: a Claude chat's tags, edited in the Inbox's Tags dialog.
-      ...(a && a.app === "claude-code" ? [["Tags…", "edit-tags", { address }]] : []),
+      ...(a && a.app === "claude-code" ? [["Project…", "edit-project", { address }], ["Tags…", "edit-tags", { address }]] : []),
       ["Copy address", "copy", { text: address }],
       ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: address }]] : []),
     ],
@@ -198,7 +198,7 @@ function items(p, git) {
 // time, drawn as the card's menu draws them, with none.
 function menuIcon(command, label, args) {
   if (command === "snooze-preset" || command === "custom-snooze") return null;
-  const name = command === "edit-tags" ? "tag" : command === "copy" ? "copy" : command.startsWith("t3-tabs.settle") ? (label === "Settle" ? "check" : "undo") : command.startsWith("t3-tabs.pin:") ? "pin"
+  const name = command === "edit-project" ? "folder-kanban" : command === "edit-tags" ? "tag" : command === "copy" ? "copy" : command.startsWith("t3-tabs.settle") ? (label === "Settle" ? "check" : "undo") : command.startsWith("t3-tabs.pin:") ? "pin"
     : command.startsWith("t3-tabs.unpin:") ? "pin-off" : command === "snooze" ? "alarm-clock" : command.startsWith("t3-tabs.wake:") ? "alarm-clock-off"
     : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "space.new" && args?.folder ? "folder"
     : command.endsWith(".new") ? "plus" : command === "worktree" ? (args?.action === "remove" ? "x" : "git-branch") : command.startsWith("t3-spaces.reconnect:") ? "server"
@@ -381,6 +381,7 @@ export default class Menu extends View {
     else if (it[1] === "pane.close") run(`t3-tabs.close-pane:${it[2].pane}`);
     else if (it[1] === "copy") cx.write_to_clipboard(it[2].text);
     else if (wake !== null) run(`t3-tabs.snooze:${it[2].address}:${wake}`, {});
+    else if (it[1] === "edit-project") openOverlay({ mod: "t3r-inbox", kind: "dialog", frame: "none", width: 384, props: { editProject: it[2].address } });
     else if (it[1] === "edit-tags") openOverlay({ mod: "t3r-inbox", kind: "dialog", frame: "none", width: 384, props: { editTags: it[2].address } });
     else if (it[1] === "custom-snooze") openOverlay({ mod: "t3-inbox", kind: "dialog", frame: "none", width: 384, props: { customSnooze: it[2].address, answer: "t3-tabs.snooze" } });
     else {

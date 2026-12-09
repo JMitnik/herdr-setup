@@ -23,6 +23,9 @@ Not included, because it only makes sense on one computer: Herdr's open spaces a
   closing its tab, and reopen it later with `claude --resume`), Snoozed and Settled.
 - **Under each chat title**: what it waits on (red, blocked), what you need to do (amber, input needed), or its next
   step (gray, when idle), plus tags (right-click → Tags…).
+- **Projects**: right-click a chat → Project… (or `ranch-tasks project <name>`). Open projects show as dots at the bottom
+  of the sidebar next to the inbox (at most 4); pick one to see only its chats. A project closes once all its chats are
+  settled, saved or exited.
 - **⌘P switcher**: also lists saved chats, and shows blockers, next steps and tags.
 - **Panel tabs**: Last Run · Wayfinder · Tasks · Sub-agents.
 
@@ -64,6 +67,7 @@ until you delete it there.
 ranch-tasks summary "Goal: ..." "Done: ..." "Open: ..."           # the Last Run card
 ranch-tasks outcome <done|pending|input|blocked> "<why>" "<next step>" "<2-3 words>"
 ranch-tasks tags set herdr sidebar                               # chips under the chat title
+ranch-tasks project "Value tracking"                             # put this chat in a project ("clear" to take it out)
 ranch-tasks reopen <session-id>                                  # how a saved chat comes back
 ```
 

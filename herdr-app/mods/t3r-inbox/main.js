@@ -25,6 +25,7 @@ import { step } from "./list.js";
 import { inboxActions } from "./actions.js";
 import { savedList, reopenChat } from "./saved.js";
 import { initTags, tagsView } from "./tags-dialog.js";
+import { initProject, projectView } from "./project-dialog.js";
 import { confirmClear } from "./clear-settled.js";
 import { inboxDrag } from "./drag.js";
 import { inboxRowView } from "./row-view.js";
@@ -55,6 +56,7 @@ export default class Inbox extends View {
   init(_props, cx) {
     if (props()?.customSnooze) return initCustom(this, cx);
     if (props()?.editTags) return initTags(this, cx);
+    if (props()?.editProject) return initProject(this, cx);
     stopsInit(this, cx);
     this.worktrees = inboxWorktrees();
     this.ranch = new RanchInfo();
@@ -396,7 +398,24 @@ export default class Inbox extends View {
       // shortcut: a tab's time is its latest agent's, so two agents changing in one hidden tab both read the later; fine until agents() gives each its own.
       changed: state(a) === ownStatus(a.status, a.address, all) ? tabs.get(a.tab)?.changed_at : null,
     })), all, now, cx);
-    const sections = inboxSections(every.map((a) => ({ a, address: a.address, settledAt: settledAt(a), hidden: hidden(a),
+    // Projects (Ranch, label ranch.project): one is open while any of its chats is, not settled (saved or exited chats are gone
+    // from `every`). Shown as dots in the sidebar footer (t3-chrome), at most 4, in the order first seen; picking one there
+    // (shared ranch.project.active) narrows this list to its chats. A project that closes drops the filter.
+    const projectOf = (a) => String(term.get(a.address)?.labels?.["ranch.project"] ?? "").trim();
+    const openChats = every.filter((a) => projectOf(a) && !settledAt(a));
+    const seen = JSON.parse(localStorage.getItem("projects.order") ?? "[]");
+    const names = [...new Set(openChats.map(projectOf))];
+    const order = [...seen.filter((n) => names.includes(n)), ...names.filter((n) => !seen.includes(n))];
+    if (JSON.stringify(order) !== JSON.stringify(seen)) localStorage.setItem("projects.order", JSON.stringify(order));
+    const projects = order.slice(-4).map((name) => {
+      const mine = openChats.filter((a) => projectOf(a) === name), outcome = (a) => term.get(a.address)?.labels?.["ranch.outcome"];
+      return { name, count: mine.length, working: mine.some((a) => working(a)), blocked: mine.some((a) => outcome(a) === "blocked"), input: mine.some((a) => outcome(a) === "input") };
+    });
+    const said = JSON.stringify(projects);
+    if (said !== this.projectsSaid) { this.projectsSaid = said; setShared("ranch.projects", projects); }
+    let active = shared("ranch.project.active") ?? null;
+    if (active && !projects.some((p) => p.name === active)) { active = null; setShared("ranch.project.active", null); }
+    const sections = inboxSections(every.filter((a) => !active || projectOf(a) === active).map((a) => ({ a, address: a.address, settledAt: settledAt(a), hidden: hidden(a),
       working: working(a), viewing: viewing(a), since: since(a), begun: begun(a), napUntil: napUntil(a), blocked: state(a) === "blocked",
       outcome: term.get(a.address)?.labels?.["ranch.outcome"] ?? null })),
       { scope, pins, workOpen: this.workOpen, napOpen: this.napOpen, stuckOpen: this.stuckOpen, open: this.open, limit: this.limit });
@@ -412,7 +431,7 @@ export default class Inbox extends View {
     }
     if (publish) this.publishRows([...pinned, ...out, ...busyRows, ...stuckRows], [...napRows, ...rows], inView,
       [...pinned, ...out, ...work, ...stuck, ...nap, ...put]);
-    return { now, all, ps, sp, f, every, inView, scope, term, pins, wake, facts, ranch: this.ranch, ...fields, ...sections, saved: savedList() };
+    return { now, all, ps, sp, f, every, inView, scope, term, pins, wake, facts, ranch: this.ranch, ...fields, ...sections, saved: savedList(), project: active };
   }
 
   // `cards` lead the rows, and say how many: the tab bar's Settle goes on to the next of them (t3.settings).
@@ -432,6 +451,7 @@ export default class Inbox extends View {
   render(cx) {
     if (props()?.customSnooze) return customView(this);
     if (props()?.editTags) return tagsView(this, theme());
+    if (props()?.editProject) return projectView(this, theme());
     const t = theme(), zoom = Number(settings()?.zoom) || 1;
     const model = this.compute(cx, false), { pinned, out, busyRows, stuckRows, napRows, inView, work, stuck, nap, put } = model;
     const tree = v_flex().id("t3-inbox-root").relative().size_full().min_h(0).bg(t.chrome).text_size(14)

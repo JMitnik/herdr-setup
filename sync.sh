@@ -9,7 +9,7 @@ RANCH="$HOME/.herdr/ranch"
 
 # Herdr: config and mods only. Machine state (open spaces, window, sockets, data, telemetry) stays put.
 HERDR_ITEMS="mods layouts themes keys.json settings.json installed.json"
-EXCLUDES="--exclude=*.bak* --exclude=*before* --exclude=*.png.tmp --exclude=herdr-shot.png --exclude=.DS_Store --exclude=node_modules"
+EXCLUDES="--exclude=*.bak* --exclude=*before* --exclude=*.png.tmp --exclude=herdr-shot.png --exclude=.DS_Store --exclude=node_modules --exclude=.state"
 # Ranch: the code. Task stores, logs, backups and install state are per computer.
 RANCH_ITEMS="adapters bin lib package.json"
 

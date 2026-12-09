@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { hookError, homeDir, recordSharedPr, sessionPath, terminalPath, updateStore } from "./store.js";
 import { parsePlanArgs, planSummary } from "./plan.js";
 import { resolveTerminal } from "./daemon-terminal.js";
-import { agentApp, normalizeTags } from "../lib/tasks.js";
+import { agentApp, normalizeTags, normalizeProject } from "../lib/tasks.js";
 import { applyAntigravity } from "./antigravity.js";
 import { applyClaude } from "./claude.js";
 import { applyCodex } from "./codex.js";
@@ -88,6 +88,7 @@ function runHook(agent, apply) {
     }
     // A resumed chat brings its tags to its new terminal's label (sidebar).
     if (payload.hook_event_name === "SessionStart" && next?.session?.tags?.length) labelTags(process.env.HC_TERMINAL_ID, next.session.tags);
+    if (payload.hook_event_name === "SessionStart" && next?.session?.project) labelProject(process.env.HC_TERMINAL_ID, next.session.project);
     // Shared PR registry, after the store update: same payload, best effort.
     recordSharedPrFromPayload(payload);
   } catch (err) {
@@ -443,7 +444,7 @@ function runSessionOf(args) {
     store = JSON.parse(readFileSync(sessionPath(home, session), "utf8"));
   } catch {}
   const s = store?.session ?? {};
-  console.log(JSON.stringify({ session, title: s.title ?? null, outcome: s.outcome ?? null, summary: s.summary?.text ?? null, tags: normalizeTags(s.tags) }));
+  console.log(JSON.stringify({ session, title: s.title ?? null, outcome: s.outcome ?? null, summary: s.summary?.text ?? null, tags: normalizeTags(s.tags), project: normalizeProject(s.project) || null }));
 }
 
 /**
@@ -513,6 +514,51 @@ function runTags(args) {
   }
   if (["set", "add", "rm", "clear"].includes(mode)) labelTags(process.env.HC_TERMINAL_ID, tags);
   console.log(tags.length ? tags.join(", ") : "(no tags)");
+}
+
+/**
+ * `ranch-tasks project [<name>|clear]`: the current chat's project (one per chat), kept in the session store and
+ * mirrored to the terminal's `ranch.project` label; the sidebar groups and filters chats by it. No argument prints it.
+ */
+function runProject(args) {
+  if (!process.env.HC_TERMINAL_ID) {
+    console.error("ranch: not inside Herdr (HC_TERMINAL_ID is not set)");
+    process.exitCode = 1;
+    return;
+  }
+  const word = args.join(" ").trim();
+  const setting = word.length > 0;
+  const want = word.toLowerCase() === "clear" ? "" : normalizeProject(word);
+  let raw = null;
+  try { raw = JSON.parse(readFileSync(terminalPath(homeDir(), process.env.HC_TERMINAL_ID), "utf8")); } catch {}
+  const app = agentApp(raw?.agent);
+  let project = null;
+  try {
+    if (app) updateStore(app, (store) => {
+      if (typeof store?.session?.id !== "string" || !store.session.id) return null;
+      if (!setting) { project = normalizeProject(store.session.project); return null; }
+      project = want;
+      const { project: _old, ...rest } = store.session;
+      return { ...store, session: want ? { ...rest, project: want } : rest };
+    });
+  } catch (err) {
+    console.error(`ranch: could not write the project (${err?.code ?? err?.message})`);
+    process.exitCode = 1;
+    return;
+  }
+  if (project === null) {
+    console.error("ranch: no live agent session in this terminal");
+    process.exitCode = 1;
+    return;
+  }
+  if (setting) labelProject(process.env.HC_TERMINAL_ID, project);
+  console.log(project || "(no project)");
+}
+
+function labelProject(terminal, project) {
+  try {
+    execFileSync("hc", ["label", terminal, `ranch.project=${project}`], { timeout: 2000, stdio: "ignore" });
+  } catch {}
 }
 
 /** Mirrors tags to the terminal label the sidebar reads (best effort). */
@@ -683,11 +729,11 @@ function humanUpdate(result) {
 }
 
 const USAGE =
-  'usage: ranch-tasks <claude|codex|pi|antigravity|plan "<status>: <title>" ...|summary "<line>" ...|outcome <done|pending|input|blocked> "<line>" ["<next step>"]|doctor [--json]|install [--yes] [--no-instructions] [--agents claude,codex,opencode,pi,antigravity]|uninstall [--yes]|status [--json]|update [check] [--yes] [--json]|gc>';
+  'usage: ranch-tasks <claude|codex|pi|antigravity|plan "<status>: <title>" ...|summary "<line>" ...|project [<name>|clear]|outcome <done|pending|input|blocked> "<line>" ["<next step>"]|doctor [--json]|install [--yes] [--no-instructions] [--agents claude,codex,opencode,pi,antigravity]|uninstall [--yes]|status [--json]|update [check] [--yes] [--json]|gc>';
 
 export async function main(argv) {
   const [command = "", ...rest] = argv ?? [];
-  if ((command === "summary" || command === "outcome" || command === "plan" || command === "tags") && process.env.HC_TERMINAL_ID && process.env.CLAUDE_CODE_SESSION_ID) {
+  if ((command === "summary" || command === "outcome" || command === "plan" || command === "tags" || command === "project") && process.env.HC_TERMINAL_ID && process.env.CLAUDE_CODE_SESSION_ID) {
     // Same daemon correction as runHook, for commands an agent runs itself.
     try {
       const real = resolveTerminal(process.env.CLAUDE_CODE_SESSION_ID);
@@ -724,6 +770,10 @@ export async function main(argv) {
   }
   if (command === "tags") {
     runTags(rest);
+    return;
+  }
+  if (command === "project") {
+    runProject(rest);
     return;
   }
   if (command === "session-of") {

@@ -147,6 +147,11 @@ export function normalizeTags(v) {
   return out.slice(0, 6);
 }
 
+/** A chat's project (one per chat): a short name, or "" for none. */
+export function normalizeProject(v) {
+  return typeof v === "string" ? v.replace(/[,\s]+/g, " ").trim().slice(0, 32) : "";
+}
+
 /** Normalizes the session block. */
 export function normalizeSession(s) {
   if (!s || typeof s !== "object") return null;
@@ -161,6 +166,7 @@ export function normalizeSession(s) {
     ...(normalizeSummary(s.summary) ? { summary: normalizeSummary(s.summary) } : {}),
     ...(normalizeOutcome(s.outcome) ? { outcome: normalizeOutcome(s.outcome) } : {}),
     ...(normalizeTags(s.tags).length ? { tags: normalizeTags(s.tags) } : {}),
+    ...(normalizeProject(s.project) ? { project: normalizeProject(s.project) } : {}),
   };
 }
 
