@@ -11,7 +11,7 @@ export function initProject(view, cx) {
   view.projectAddress = address;
   view.projectNow = now;
   view.projectBusy = false;
-  view.projectInput = InputState.new({ placeholder: "e.g. Championsessie", value: now });
+  view.projectInput = InputState.new({ placeholder: "e.g. Website relaunch", value: now });
   view.projectInput.on("submit", (_e, cx) => saveProject(view, view.projectInput.value(), cx));
   cx.timer.after(16, () => view.projectInput.focus());
 }

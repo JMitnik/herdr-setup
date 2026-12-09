@@ -10,7 +10,7 @@ export function initTags(view, cx) {
   const now = String(terminals().find((k) => k.address === address)?.labels?.["ranch.tags"] ?? "");
   view.tagAddress = address;
   view.tagBusy = false;
-  view.tagInput = InputState.new({ placeholder: "e.g. liantis, waiting, urgent", value: now.split(",").filter(Boolean).join(", ") });
+  view.tagInput = InputState.new({ placeholder: "e.g. client, waiting, urgent", value: now.split(",").filter(Boolean).join(", ") });
   view.tagInput.on("submit", (_e, cx) => saveTags(view, cx));
   cx.timer.after(16, () => view.tagInput.focus());
 }
