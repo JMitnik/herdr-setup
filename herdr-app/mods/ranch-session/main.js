@@ -19,6 +19,9 @@ import {
   setShared,
   layout,
   openOverlay,
+  closeOverlay,
+  settings,
+  props,
   window as appWindow,
 } from "herdr";
 import { isViewerTab } from "./lib/file-viewer.js";
@@ -118,6 +121,9 @@ const TASKS_CACHE_MAX = 32;
 
 export default class RanchSession extends View {
   init(_props, cx) {
+    // Opened as the Activity card beside the panel: draw only that, no watching or polling.
+    const given = props() ?? _props;
+    if (given?.activity) { this.activity = { ...given.activity, overlay: given.overlay }; return; }
     this.remembered = new Map(); // tabId -> chosen agent address
     // Home dir per machine: home() locally, else asked once (sh, then cmd.exe)
     // with failures retried after 30 s, not on every tick (lib/home.js).
@@ -927,6 +933,7 @@ export default class RanchSession extends View {
   // ---- ui ---------------------------------------------------------------
 
   render(cx) {
+    if (this.activity) return this.activityView();
     // Left-edge drag strip on the panel column with a hover cue (lib/edge-grip.js).
     this.grip ??= new EdgeGrip({
       id: "panel", side: "left", min: 280, max: 640, div, theme, run,
@@ -942,6 +949,7 @@ export default class RanchSession extends View {
     // render can run right after a tab switch, before the 1 s pump: make sure
     // everything below reads the context being drawn.
     this.ctx.select(s.machine, s.cwd);
+    try { this.vw = globalThis.window.viewport_size().width; } catch {}
     // One page, like a record view: the chat's title and chips on top, then sections split by thin lines, all scrolling.
     const frame = v_flex()
       .id("ranch-session-root")
@@ -963,7 +971,6 @@ export default class RanchSession extends View {
     } else body.child(this.emptySection(t, "Agent", "No agent in this tab."));
     const wfData = this.wfEnsure(s, cx);
     if (wfData) body.child(this.wayfinderCard(t, s, cx));
-    else if (s.machine == null && s.cwd) body.child(this.emptySection(t, "Wayfinder", "No map in this folder."));
     if (s.chosen && set.session.tasks) body.child(this.tasksCard(t, s, null));
     if (s.chosen) {
       const subs = this.subsCard(t, s);
@@ -1092,7 +1099,9 @@ export default class RanchSession extends View {
         .child(h_flex().flex_none().gap(5).items_center().text_size(12).text_color(color)
           .child(div().size(7).rounded(4).bg(color)).child(label)))
       .when(Boolean(o.text), (el) => el.child(div().id("status-text").text_size(13).text_color(t.foreground).min_w(0).child(o.text.split("\n")[0])))
-      .when(Boolean(o.next), (el) => el.child(div().id("status-next").text_size(13).text_color(t.foreground).min_w(0).child(`Next: ${o.next}`)))
+      .when(Boolean(o.next), (el) => el.child(h_flex().id("status-next").gap(5).items_start().text_size(13).text_color(t.foreground).min_w(0)
+        .child(div().flex_none().font_semibold().child("Next:"))
+        .child(div().flex_1().min_w(0).child(o.next))))
       .when(Boolean(age), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`${age} ago via Ranch`)));
   }
 
@@ -2056,42 +2065,85 @@ export default class RanchSession extends View {
       });
     };
     group("Frontier", [...claimed, ...front], t.working, (it) => (it.assignee ? `claimed by ${it.assignee}` : ""));
-    group("Blocked", blocked, t.dim, (it) => (it.waitsOnTitles.length ? `waits on ${it.waitsOnTitles[0]}${it.waitsOnTitles.length > 1 ? ` +${it.waitsOnTitles.length - 1}` : ""}` : ""));
-    if (d.map.decisions.length) {
-      const decOpen = this.wfDecOpen ?? false;
-      card.child(h_flex().id("wf-dec-fold").mt(4).gap(6).items_center().cursor_pointer()
-        .on_click((_e, cx2) => { this.wfDecOpen = !decOpen; cx2.notify(); })
-        .child(svg(decOpen ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg").size(10).flex_none().text_color(t.dim))
-        .child(div().flex_1().text_size(10).font_semibold().text_color(t.dim).child("DECIDED"))
-        .child(div().flex_none().text_size(10).text_color(t.dim).child(String(d.map.decisions.length))));
-      if (decOpen) {
-        const tl = decisionTimeline(d.map, d.tickets);
-        tl.forEach((dec, i) => {
-          const line = dec.text;
-          const k = line.indexOf(": ");
-          const title = k > 0 ? line.slice(0, k) : line;
-          const gist = k > 0 ? line.slice(k + 2) : "";
-          const file = dec.link && !/^[a-z]+:/i.test(dec.link) ? `${d.dir}/${dec.link}` : `${d.dir}/map.md`;
-          const last = i === tl.length - 1;
-          // Timeline row: the vertical line is the row's left border; the dot sits on it.
-          card.child(div().id(`wf-dec-${i}`).relative().ml(4).pl(14).pb(last ? 0 : 12).min_w(0)
-            .when(!last, (el) => el.border_l(1).border_color(t.dim))
-            .child(div().absolute().left(last ? -4.5 : -5.5).top(3).size(9).rounded(5).bg(t.done))
-            .child(v_flex().id(`wf-dec-body-${i}`).min_w(0).gap(1).cursor_pointer().hover((h) => h.bg(t.hover)).rounded(4)
-              .on_click(() => this.openWayfinderDoc(file, title.replace(/\s*\(.*\)$/, "")))
-              .child(h_flex().gap(6).items_center()
-                .when(Boolean(dec.no), (el) => el.child(this.idChip(t, dec.no)))
-                .child(div().text_size(10.5).text_color(t.dim).child(stampLabel(dec.at, dec.timed))))
-              .child(div().text_size(12).text_color(t.foreground).child(title))
-              .child(gist ? div().text_size(11).text_color(t.dim).min_w(0).child(gist) : div())));
-        });
-      }
-    }
-    if (d.map.fog.length) {
+    const tl = d.map.decisions.length ? decisionTimeline(d.map, d.tickets) : [];
+    const bOpen = blocked.length > 0 && (this.wfBlockedOpen ?? false);
+    const fOpen = d.map.fog.length > 0 && (this.wfFogOpen ?? false);
+    const btn = (id, label, count, on, icon, onClick) => h_flex().id(`wf-btn-${id}`).flex_none().h(24).px(9).gap(6).items_center().rounded(12)
+      .border(1).border_color(on ? t.muted : t.border).bg(on ? t.hover : t.background).text_size(12).text_color(t.foreground)
+      .cursor_pointer().hover((h) => h.bg(t.hover)).on_click(onClick)
+      .child(label).child(div().text_color(t.dim).child(String(count)))
+      .child(svg(icon).size(11).flex_none().text_color(t.dim));
+    const chev = (on) => (on ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg");
+    const buttons = h_flex().mt(8).gap(6).flex_wrap().items_center();
+    if (blocked.length) buttons.child(btn("blocked", "Blocked", blocked.length, bOpen, chev(bOpen), (_e, cx2) => { this.wfBlockedOpen = !bOpen; cx2.notify(); }));
+    if (d.map.fog.length) buttons.child(btn("fog", "Not yet specified", d.map.fog.length, fOpen, chev(fOpen), (_e, cx2) => { this.wfFogOpen = !fOpen; cx2.notify(); }));
+    if (tl.length) buttons.child(btn("activity", "Activity", tl.length, false, "mods/ranch-session/panel-right.svg", () => this.openActivity(d, tl, shortName(d))));
+    if (blocked.length || d.map.fog.length || tl.length) card.child(buttons);
+    if (bOpen) group("Blocked", blocked, t.dim, (it) => (it.waitsOnTitles.length ? `waits on ${it.waitsOnTitles[0]}${it.waitsOnTitles.length > 1 ? ` +${it.waitsOnTitles.length - 1}` : ""}` : ""));
+    if (fOpen) {
       card.child(h_flex().mt(4).gap(6).child(div().flex_1().text_size(10).font_semibold().text_color(t.dim).child("NOT YET SPECIFIED")).child(div().flex_none().text_size(10).text_color(t.dim).child(String(d.map.fog.length))));
-      d.map.fog.slice(0, 4).forEach((f, i) => card.child(div().id(`wf-fog-${i}`).cursor_pointer().hover((h) => h.bg(t.hover)).rounded(4).on_click(() => this.openWayfinderDoc(`${d.dir}/map.md`, "Map")).text_size(11.5).text_color(t.muted).min_w(0).truncate().child(`\u00b7 ${f.split(":")[0].slice(0, 70)}`)));
+      d.map.fog.forEach((f, i) => card.child(div().id(`wf-fog-${i}`).cursor_pointer().hover((h) => h.bg(t.hover)).rounded(4).on_click(() => this.openWayfinderDoc(`${d.dir}/map.md`, "Map")).text_size(12).text_color(t.muted).min_w(0).child(`· ${f.split(":")[0].slice(0, 90)}`)));
     }
     return card;
+  }
+
+  /** Opens the map's decisions as a timeline card just left of the panel. */
+  openActivity(d, tl, title) {
+    const z = Number(settings()?.zoom) || 1;
+    const W = 400;
+    const panelW = this.size?.width ?? 360 * z;
+    const vw = this.vw ?? 1400 * z;
+    const x = Math.max(8, vw - panelW - (W + 14) * z);
+    const items = tl.map((dec) => {
+      const k = dec.text.indexOf(": ");
+      const name = k > 0 ? dec.text.slice(0, k) : dec.text;
+      const file = dec.link && !/^[a-z]+:/i.test(dec.link) ? `${d.dir}/${dec.link}` : `${d.dir}/map.md`;
+      return { no: dec.no ?? null, stamp: stampLabel(dec.at, dec.timed), title: name, gist: k > 0 ? dec.text.slice(k + 2) : "", file };
+    });
+    openOverlay({ mod: "ranch-session", kind: "popup", width: W, height: 0.8, at: { x, y: 52 * z },
+      props: { activity: { title, cwd: this.wf.cwd, items } } });
+  }
+
+  /** The Activity card: decisions as a timeline, grouped by day, newest first. */
+  activityView() {
+    const t = theme();
+    const a = this.activity;
+    const close = () => closeOverlay(a.overlay);
+    const list = v_flex().id("act-list").flex_1().min_h(0).overflow_y_scrollbar().px(18).pt(6).pb(18);
+    let day = null;
+    a.items.forEach((it, i) => {
+      const m = /^(.*?)\s(\d{1,2}:\d{2})$/.exec(it.stamp);
+      const thisDay = m ? m[1] : it.stamp;
+      if (thisDay !== day) {
+        day = thisDay;
+        list.child(div().mt(i ? 14 : 8).mb(6).text_size(11.5).font_semibold().text_color(t.dim).child(day || "Undated"));
+      }
+      const next = a.items[i + 1];
+      const nextDay = next ? (/^(.*?)\s\d{1,2}:\d{2}$/.exec(next.stamp)?.[1] ?? next.stamp) : null;
+      const last = !next || nextDay !== day;
+      list.child(div().id(`act-${i}`).relative().ml(5).pl(16).pb(last ? 0 : 14).min_w(0)
+        .when(!last, (el) => el.border_l(1).border_color(t.dim))
+        .child(div().absolute().left(last ? -4.5 : -5.5).top(4).size(9).rounded(5).bg(t.done))
+        .child(v_flex().id(`act-body-${i}`).gap(3).min_w(0).px(6).py(4).rounded(6).cursor_pointer().hover((h) => h.bg(t.hover))
+          .on_click(() => {
+            run("tab.new", { name: it.title, mod: "wayfinder-doc", props: { path: absPath(a.cwd, it.file), title: it.title } });
+            close();
+          })
+          .child(h_flex().gap(6).items_center()
+            .when(Boolean(it.no), (el) => el.child(this.idChip(t, it.no)))
+            .when(Boolean(m), (el) => el.child(div().text_size(11).text_color(t.dim).child(m[2]))))
+          .child(div().text_size(13).font_medium().text_color(t.foreground).child(it.title))
+          .when(Boolean(it.gist), (el) => el.child(div().text_size(12).text_color(t.muted).min_w(0).child(it.gist)))));
+    });
+    return v_flex().id("activity-card").size_full().bg(t.background).text_color(t.foreground)
+      .child(h_flex().flex_none().mx(18).pt(16).pb(12).gap(8).items_center().min_w(0).border_b(1).border_color(t.border)
+        .child(div().flex_none().text_size(15).font_semibold().child("Activity"))
+        .child(this.countChip(t, String(a.items.length)))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.dim).child(a.title ?? ""))
+        .child(div().id("activity-close").size(22).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim)
+          .hover((h) => h.bg(t.hover).text_color(t.foreground)).on_click(close)
+          .child(svg("mods/ranch-session/x.svg").size(12))))
+      .child(list);
   }
 
   tasksCard(t, s, sub) {
