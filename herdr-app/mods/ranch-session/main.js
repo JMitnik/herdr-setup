@@ -942,8 +942,7 @@ export default class RanchSession extends View {
     // render can run right after a tab switch, before the 1 s pump: make sure
     // everything below reads the context being drawn.
     this.ctx.select(s.machine, s.cwd);
-    // Status on top; below a free gap, the tab bar and the chosen tab's content as one block resting on the
-    // panel's bottom edge. A tall tab fills the gap and scrolls under its bar.
+    // One page, like a record view: the chat's title and chips on top, then sections split by thin lines, all scrolling.
     const frame = v_flex()
       .id("ranch-session-root")
       .size_full()
@@ -955,21 +954,153 @@ export default class RanchSession extends View {
         cx.notify();
       });
     frame.child(this.header(t, s));
-    const project = this.projectRow(t, s);
-    if (project) frame.child(project);
-    const outcome = this.outcomeCard(t, s);
-    if (outcome) frame.child(outcome);
+    const body = v_flex().id("ranch-session-body").flex_1().min_h(0).overflow_y_scrollbar().pb(16);
+    if (!s.tab) return frame.child(body.child(this.emptySection(t, "Session", "No tab focused.")));
+    if (s.inTab.length > 1) body.child(div().px(14).pt(12).child(this.picker(t, s)));
+    if (s.chosen) {
+      body.child(this.detailsSection(t, s));
+      body.child(this.statusSection(t, s) ?? this.emptySection(t, "Status", "Nothing reported yet."));
+    } else body.child(this.emptySection(t, "Agent", "No agent in this tab."));
     const wfData = this.wfEnsure(s, cx);
-    // Wayfinder | Tasks | Sub-agents: Wayfinder only with a map near the cwd, Sub-agents only while one runs.
-    const subs = this.subCounts(s);
-    let tab = this.wfPref(s.tab?.id).tab ?? "tasks";
-    if (!["wayfinder", "tasks", "subagents"].includes(tab) || (tab === "wayfinder" && !wfData) || (tab === "subagents" && !subs.running)) tab = "tasks";
-    const body = v_flex().id("ranch-session-body").flex_shrink(1).min_h(0).overflow_y_scrollbar();
-    this.fillTab(body, t, s, set, tab, cx);
-    const block = v_flex().id("ranch-session-block").flex_shrink(1).min_h(0)
-      .child(this.panelTabs(t, s, tab, !!wfData, subs))
-      .child(body);
-    return frame.child(div().flex_1().min_h(0)).child(block);
+    if (wfData) body.child(this.wayfinderCard(t, s, cx));
+    else if (s.machine == null && s.cwd) body.child(this.emptySection(t, "Wayfinder", "No map in this folder."));
+    if (s.chosen && set.session.tasks) body.child(this.tasksCard(t, s, null));
+    if (s.chosen) {
+      const subs = this.subsCard(t, s);
+      if (subs) body.child(subs);
+      for (const card of this.subTaskCards(t, s)) body.child(card);
+    }
+    if (set.session.git) {
+      const git = this.gitCard(t, s, set);
+      if (git) body.child(git);
+      for (const node of this.prExtras(t, s, set)) body.child(node);
+    }
+    return frame.child(body);
+  }
+
+  /** The chat's name, as the inbox gives it: a tab someone named, else a telling terminal title, else the program. */
+  chatTitle(s) {
+    if (!s.chosen) return s.tab?.name || "Session";
+    const k = terminals().find((x) => x.address === s.chosen.address);
+    const own = String(k?.title ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+    return (s.tab?.named && s.tab.name) || (own && own !== s.chosen.address && !/^[~/]/.test(own) ? own : "") || s.chosen.program?.name || s.tab?.name || "Session";
+  }
+
+  /** The Ranch outcome the agent last reported, or null. */
+  outcomeOf(s) {
+    const parsed = s.chosen ? this.mainTasks(s)?.parsed : null;
+    const o = parsed?.ok ? parsed.store.session?.outcome : null;
+    return o?.state ? o : null;
+  }
+
+  outcomeLook(t, o) {
+    return {
+      label: { done: "Done", pending: "Pending", input: "Input needed", blocked: "Blocked" }[o.state] ?? o.state,
+      color: { done: t.done, pending: t.working, input: "#b7791f", blocked: t.blocked }[o.state] ?? t.muted,
+    };
+  }
+
+  /** A rounded outline chip under the title: an icon or a dot, then a word. */
+  chip(t, id, text, { icon, dot, color, onClick } = {}) {
+    return h_flex().id(`chip-${id}`).flex_none().h(24).px(9).gap(6).items_center().rounded(12)
+      .border(1).border_color(t.border).bg(t.background).text_size(12).text_color(color ?? t.foreground)
+      .when(Boolean(dot), (el) => el.child(div().flex_none().size(8).rounded(4).bg(dot)))
+      .when(Boolean(icon), (el) => el.child(svg(icon).size(12).flex_none().text_color(t.dim)))
+      .child(div().truncate().child(text))
+      .when(Boolean(onClick), (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click(onClick));
+  }
+
+  editProject(s) {
+    openOverlay({ mod: "t3r-inbox", kind: "dialog", frame: "none", width: 384, props: { editProject: s.chosen.address } });
+  }
+
+  labelsOf(s) {
+    return terminals().find((k) => k.address === s.chosen?.address)?.labels ?? {};
+  }
+
+  /** Status, project, task progress and age, as chips. */
+  chipRow(t, s) {
+    const o = this.outcomeOf(s);
+    const project = String(this.labelsOf(s)["ranch.project"] ?? "").trim();
+    const tot = this.totals(s);
+    const row = h_flex().gap(6).flex_wrap().items_center().min_w(0);
+    if (o) {
+      const { label, color } = this.outcomeLook(t, o);
+      row.child(this.chip(t, "outcome", label, { dot: color }));
+    }
+    if (s.status === "working") row.child(this.chip(t, "status", stateWord(s.status), { icon: "mods/ranch-session/spinner.svg" }));
+    row.child(this.chip(t, "project", project || "No project", {
+      icon: "mods/ranch-session/folder-kanban.svg", color: project ? t.foreground : t.dim, onClick: () => this.editProject(s),
+    }));
+    if (tot?.total) row.child(this.chip(t, "tasks", `${tot.done}/${tot.total}`, { icon: "mods/ranch-session/check.svg" }));
+    return row;
+  }
+
+  /** Key-value rows: project, what it waits on, tags, folder, agent. */
+  detailsSection(t, s) {
+    const labels = this.labelsOf(s);
+    const project = String(labels["ranch.project"] ?? "").trim();
+    const tags = String(labels["ranch.tags"] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    const o = this.outcomeOf(s);
+    const sec = this.cardShell(t).gap(2).child(div().mb(6).child(this.cardTitle(t, "Details")));
+    const row = (id, label, value, { icon, iconColor, valueColor, extra, onClick } = {}) =>
+      h_flex().id(`det-${id}`).gap(8).items_center().min_w(0).h(28).text_size(13)
+        .child(div().flex_none().w(84).text_color(t.dim).child(label))
+        .child(h_flex().id(`det-v-${id}`).flex_1().min_w(0).gap(7).items_center().px(5).h(26).rounded(5)
+          .when(Boolean(onClick), (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click(onClick))
+          .when(Boolean(icon), (el) => el.child(svg(icon).size(14).flex_none().text_color(iconColor ?? t.dim)))
+          .child(div().flex_shrink(1).min_w(0).truncate().text_color(valueColor ?? t.foreground).child(value))
+          .when(Boolean(extra), (el) => el.child(div().flex_shrink(1).min_w(0).truncate().text_color(t.dim).child(extra))));
+    sec.child(row("project", "Project", project || "Set project…", {
+      icon: "mods/ranch-session/folder-kanban.svg", valueColor: project ? t.foreground : t.dim,
+      extra: s.space?.name ? `in ${s.space.name}` : "", onClick: () => this.editProject(s),
+    }));
+    if (o?.blocker) {
+      const input = o.state === "input";
+      sec.child(row("waits", input ? "You do" : "Waits on", o.blocker, {
+        icon: input ? "mods/ranch-session/hand.svg" : "mods/ranch-session/clock.svg",
+        iconColor: input ? "#b7791f" : t.blocked,
+      }));
+    }
+    if (tags.length) sec.child(row("tags", "Tags", tags.join(", "), { icon: "mods/ranch-session/tag.svg" }));
+    if (s.cwd) {
+      const parts = s.cwd.split(/[\\/]/).filter(Boolean);
+      const home = /^\/(Users|home)\/[^/]+/;
+      const parent = s.cwd.replace(home, "~").split(/[\\/]/).slice(0, -1).join("/");
+      sec.child(row("folder", "Folder", parts[parts.length - 1] ?? s.cwd, { icon: "mods/ranch-session/folder.svg", extra: parent }));
+    }
+    const pic = this.programIcon(s.chosen.program, 14, t.foreground);
+    sec.child(h_flex().id("det-agent").gap(8).items_center().min_w(0).h(28).text_size(13)
+      .child(div().flex_none().w(84).text_color(t.dim).child("Agent"))
+      .child(h_flex().flex_1().min_w(0).gap(7).items_center().px(5)
+        .when(Boolean(pic), (el) => el.child(pic))
+        .child(div().flex_none().child(s.chosen.program?.name ?? "agent"))
+        .child(div().min_w(0).truncate().text_color(t.dim).child(`${s.chosen.address}${s.status ? ` · ${stateWord(s.status)}` : ""}`))));
+    return sec;
+  }
+
+  /** The outcome as prose: why it has this status, the next step, and when it was said. */
+  statusSection(t, s) {
+    const o = this.outcomeOf(s);
+    if (!o) return null;
+    const { label, color } = this.outcomeLook(t, o);
+    const age = o.at != null ? ageLabel(Math.max(0, Date.now() - o.at))?.replace(/^as of /, "") : null;
+    return this.cardShell(t).gap(10)
+      .child(h_flex().gap(8).items_center().min_w(0)
+        .child(this.cardTitle(t, "Status"))
+        .child(div().flex_1())
+        .child(h_flex().flex_none().gap(5).items_center().text_size(12).text_color(color)
+          .child(div().size(7).rounded(4).bg(color)).child(label)))
+      .when(Boolean(o.text), (el) => el.child(div().id("status-text").text_size(13).text_color(t.foreground).min_w(0).child(o.text.split("\n")[0])))
+      .when(Boolean(o.next), (el) => el.child(div().id("status-next").text_size(13).text_color(t.foreground).min_w(0).child(`Next: ${o.next}`)))
+      .when(Boolean(age), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(`${age} ago via Ranch`)));
+  }
+
+  /** A section with nothing in it yet: its title and a quiet line on one row. */
+  emptySection(t, title, note) {
+    return this.cardShell(t).child(h_flex().gap(10).items_center().min_w(0)
+      .child(this.cardTitle(t, title))
+      .child(div().min_w(0).truncate().text_size(13).text_color(t.dim).child(note)));
   }
 
   /** The chosen tab's content, into the panel's scrolling middle. */
@@ -1031,42 +1162,32 @@ export default class RanchSession extends View {
     return nodes;
   }
 
-  /** "Session Details" + task subtitle + the panel's close button. */
+  /** The chat's title and address, the close button, and the chips under them. */
   header(t, s) {
-    // Flat sections: a full-width header row, then sections split by grey lines.
-    const row = h_flex().h(40).flex_none().px(12).gap(6).items_center().min_w(0).border_b(1).border_color(t.border);
-    row.child(
-      div()
-        .text_size(13)
-        .font_semibold()
-        .truncate()
-        .child("Session Details")
-    );
-    const sub = subtitle(this.totals(s)); // null when nothing is tracked
-    row.child(
-      div()
-        .flex_1()
-        .min_w(0)
-        .text_size(11.5)
-        .text_color(t.dim)
-        .truncate()
-        .when(sub, (el) => el.child(sub))
-    );
-    row.child(
-      div()
-        .id("session-close")
-        .size(20)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(5)
-        .text_color(t.dim)
-        .hover((h) => h.bg(t.hover).text_color(t.foreground))
-        .on_click(() => run("layout.hide", { id: "panel" }))
-        .child(svg("mods/ranch-session/x.svg").size(12))
-    );
-    return row;
+    const pic = s.chosen ? this.programIcon(s.chosen.program, 15, t.foreground) : null;
+    const top = h_flex().gap(8).items_center().min_w(0)
+      .when(Boolean(pic), (el) => el.child(div().flex_none().size(26).rounded(7).bg(t.raised).border(1).border_color(t.border)
+        .flex().items_center().justify_center().child(pic)))
+      .child(div().flex_shrink(1).min_w(0).truncate().text_size(15).font_semibold().child(this.chatTitle(s)))
+      .when(Boolean(s.chosen?.address), (el) => el.child(div().flex_none().text_size(13).text_color(t.dim).child(s.chosen.address)))
+      .child(div().flex_1().min_w(0))
+      .child(
+        div()
+          .id("session-close")
+          .size(22)
+          .flex_none()
+          .flex()
+          .items_center()
+          .justify_center()
+          .rounded(5)
+          .text_color(t.dim)
+          .hover((h) => h.bg(t.hover).text_color(t.foreground))
+          .on_click(() => run("layout.hide", { id: "panel" }))
+          .child(svg("mods/ranch-session/x.svg").size(12))
+      );
+    const block = v_flex().flex_none().mx(14).pt(14).pb(12).gap(10).border_b(1).border_color(t.border).child(top);
+    if (s.chosen) block.child(this.chipRow(t, s));
+    return block;
   }
 
   /** The chosen chat's project (Ranch, label ranch.project), with a click to set or change it (t3r-inbox's Project dialog). */
@@ -1122,18 +1243,18 @@ export default class RanchSession extends View {
 
   /** A panel card: thin border, rounded, slightly darker than the panel. */
   cardShell(t) {
-    return v_flex().flex_none().border_b(1).border_color(t.border).px(12).py(10).gap(5);
+    return v_flex().flex_none().border_b(1).border_color(t.border).mx(14).py(14).gap(6);
   }
 
   /** A section label: small caps-style, quieter than the content under it. */
   cardTitle(t, text) {
-    return div().text_size(10.5).font_semibold().text_color(t.dim).min_w(0).truncate().child(String(text).toUpperCase());
+    return div().text_size(13.5).font_semibold().text_color(t.foreground).min_w(0).truncate().child(String(text));
   }
 
   /** A count beside a section label ("7/9"), in the content colour. */
   countChip(t, text) {
-    return div().flex_none().h(16).px(5).rounded(4).flex().items_center().bg(t.hover)
-      .text_size(10.5).font_medium().text_color(t.muted).child(text);
+    return div().flex_none().h(18).min_w(18).px(5).rounded(9).border(1).border_color(t.border).flex().items_center().justify_center()
+      .text_size(10.5).text_color(t.dim).child(text);
   }
 
   /** A small tinted pill: "Open", "Approved", an agent's status word, … */
@@ -1897,7 +2018,7 @@ export default class RanchSession extends View {
     const head = h_flex().gap(8).items_center().justify_between().min_w(0)
       .child(h_flex().id("wf-map-trigger").gap(6).items_center().min_w(0).h(20).px(4).rounded(4)
         .when(many, (el) => el.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx2) => { this.wfMapOpen = !mapOpen; cx2.notify(); }))
-        .child(this.cardTitle(t, "Map"))
+        .child(this.cardTitle(t, "Wayfinder"))
         .child(div().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(shortName(d)))
         .when(many, (el) => el.child(svg(mapOpen ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg").size(10).flex_none().text_color(t.dim))))
       .child(this.countChip(t, `${closed.length}/${total} decided`));
