@@ -1,0 +1,16 @@
+#!/bin/sh
+# Ranch task reporting launcher (written by ranch-tasks install).
+# Hooks and Herdr often run without nvm/volta on PATH, so find node here.
+here=$(cd "$(dirname "$0")" && pwd)
+latest_nvm=$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -t/ -k7 -V 2>/dev/null | tail -n 1)
+for n in '/opt/homebrew/Cellar/node/26.13.1_2/bin/node' "$(command -v node 2>/dev/null)" "$latest_nvm" "$HOME/.volta/bin/node" "$HOME/.local/share/fnm/aliases/default/bin/node" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
+  if [ -n "$n" ] && [ -x "$n" ]; then exec "$n" --no-warnings "$here/ranch-tasks.js" "$@"; fi
+done
+# No node: hooks must stay silent and never fail the agent.
+case "$1" in
+  claude|codex) cat >/dev/null 2>&1; exit 0 ;;
+  antigravity) cat >/dev/null 2>&1; printf '{}
+'; exit 0 ;;
+esac
+echo "ranch-tasks: node not found" >&2
+exit 127

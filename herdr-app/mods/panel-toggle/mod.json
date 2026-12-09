@@ -1,0 +1,16 @@
+{
+  "place": "none",
+  "title": "Panel toggle",
+  "palette": [
+    {
+      "title": "Toggle session details panel",
+      "command": "panel-toggle.right",
+      "words": "context info details session right panel sidebar wayfinder"
+    },
+    {
+      "title": "Toggle focus mode",
+      "command": "panel-toggle.focus",
+      "words": "focus center zen single terminal distraction"
+    }
+  ]
+}

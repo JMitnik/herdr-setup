@@ -1,0 +1,5 @@
+.DS_Store
+*.bak*
+*before*
+herdr-shot.png
+node_modules/

@@ -1,0 +1,71 @@
+# herdr-setup
+
+My [Herdr](https://herdr.dev) desktop setup: mods, layouts, themes and key bindings, plus **Ranch**, the small CLI that lets
+coding agents (Claude Code first) report their tasks and run status into Herdr's panels.
+
+## What's in it
+
+| Folder | Goes to | What |
+|---|---|---|
+| `herdr-app/` | `~/.config/herdr-app/` | `mods/`, `layouts/`, `themes/`, `keys.json`, `settings.json`, `installed.json` |
+| `ranch/` | `~/.herdr/ranch/` | The Ranch CLI (`bin/ranch-tasks`), its adapters and shared lib |
+| `sync.sh` | | Copies between this repo and a computer |
+
+Not included, because it only makes sense on one computer: Herdr's open spaces and window state (`view.json`,
+`window.json`, `shared.json`, `data/`), telemetry, and Ranch's task stores, logs and backups.
+
+### Highlights
+
+- **Layout `herdr-t3-ranch`**: T3-style tabs and sidebar (`t3r-inbox`) with a Session Details panel (`ranch-session`).
+- **Run status**: every agent run ends with `Done`, `Pending`, `Input needed` or `Blocked`, one line on why, and a next
+  step, shown at the top of the Session panel.
+- **Sidebar shelves**: Working, **Blocked** (snooze the whole shelf to tomorrow or later), **Saved** (put a chat away,
+  closing its tab, and reopen it later with `claude --resume`), Snoozed and Settled.
+- **Under each chat title**: what it waits on (red, blocked), what you need to do (amber, input needed), or its next
+  step (gray, when idle), plus tags (right-click → Tags…).
+- **⌘P switcher**: also lists saved chats, and shows blockers, next steps and tags.
+- **Panel tabs**: Last Run · Wayfinder · Tasks · Sub-agents.
+
+## Install on a new computer
+
+1. Install Herdr, Claude Code, Node.js and `rsync`.
+2. Clone and install:
+
+   ```sh
+   git clone https://github.com/JMitnik/herdr-setup.git ~/code/herdr-setup
+   ~/code/herdr-setup/sync.sh install
+   ```
+
+   This copies the files into place (whatever was there first goes to `~/.config/herdr-app/.backup-<time>/`), then runs
+   `ranch-tasks install`. That adds Ranch's hooks to `~/.claude/settings.json` and writes `~/.claude/RANCH.md`, the task
+   reporting rules, with that computer's paths.
+3. Make sure `~/.claude/CLAUDE.md` contains the line `@RANCH.md`.
+4. Restart Herdr and pick the **herdr-t3-ranch** layout.
+
+Check Ranch with `~/.herdr/ranch/bin/ranch-tasks doctor`.
+
+## Keeping it up to date
+
+On the computer where you changed something:
+
+```sh
+~/code/herdr-setup/sync.sh export
+git -C ~/code/herdr-setup add -A && git -C ~/code/herdr-setup commit -m "Update setup" && git -C ~/code/herdr-setup push
+```
+
+On the other one: `git pull`, then `./sync.sh install`, and restart Herdr.
+
+`install` adds and overwrites files but never deletes, so a mod you removed in the repo stays on the other computer
+until you delete it there.
+
+## Ranch in short
+
+```sh
+ranch-tasks summary "Goal: ..." "Done: ..." "Open: ..."           # the Last Run card
+ranch-tasks outcome <done|pending|input|blocked> "<why>" "<next step>" "<2-3 words>"
+ranch-tasks tags set herdr sidebar                               # chips under the chat title
+ranch-tasks reopen <session-id>                                  # how a saved chat comes back
+```
+
+`input` means the agent waits on you (an answer, a login, access); `blocked` means it waits on someone or something
+else. The 2-3 words show under the chat's title.
