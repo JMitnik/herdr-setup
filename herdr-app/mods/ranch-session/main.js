@@ -2064,20 +2064,29 @@ export default class RanchSession extends View {
           .child(note(it) ? div().ml(13).text_size(10.5).text_color(t.dim).min_w(0).child(note(it)) : div()));
       });
     };
-    group("Frontier", [...claimed, ...front], t.working, (it) => (it.assignee ? `claimed by ${it.assignee}` : ""));
+    // Frontier in full, like task rows: a dot, the ticket tag and the title, its type under it.
+    const frontier = [...claimed, ...front];
+    if (frontier.length) card.child(v_flex().mt(4).gap(4).children(frontier.map((it) => v_flex().id(`wf-${it.id}`).gap(3).px(2).py(3).rounded(5).min_w(0)
+      .cursor_pointer().hover((h) => h.bg(t.hover)).on_click(() => this.openWayfinderDoc(it.file, it.title))
+      .child(h_flex().gap(8).items_start().min_w(0)
+        .child(div().flex_none().mt(6).size(8).rounded(4).bg(t.working))
+        .when(Boolean(ticketNo(it.id)), (el) => el.child(div().flex_none().mt(2).child(this.idChip(t, ticketNo(it.id)))))
+        .child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(it.title)))
+      .when(Boolean(it.type), (el) => el.child(h_flex().pl(16)
+        .child(div().flex_none().h(18).px(7).rounded(9).border(1).border_color(t.border).flex().items_center()
+          .text_size(11).text_color(t.muted).child(typeWord[it.type] ?? it.type)))))));
     const tl = d.map.decisions.length ? decisionTimeline(d.map, d.tickets) : [];
     const bOpen = blocked.length > 0 && (this.wfBlockedOpen ?? false);
     const fOpen = false; // Not yet specified opens as a card beside the panel
-    const btn = (id, label, count, on, icon, onClick) => h_flex().id(`wf-btn-${id}`).flex_none().h(24).px(9).gap(6).items_center().rounded(12)
+    const btn = (id, label, count, on, _icon, onClick) => h_flex().id(`wf-btn-${id}`).flex_none().h(24).px(9).gap(6).items_center().rounded(12)
       .border(1).border_color(on ? t.muted : t.border).bg(on ? t.hover : t.background).text_size(12).text_color(t.foreground)
       .cursor_pointer().hover((h) => h.bg(t.hover)).on_click(onClick)
-      .child(label).child(div().text_color(t.dim).child(String(count)))
-      .child(svg(icon).size(11).flex_none().text_color(t.dim));
+      .child(label).child(div().text_color(t.dim).child(String(count)));
     const chev = (on) => (on ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg");
     const buttons = h_flex().mt(8).gap(6).flex_wrap().items_center();
     if (blocked.length) buttons.child(btn("blocked", "Blocked", blocked.length, bOpen, chev(bOpen), (_e, cx2) => { this.wfBlockedOpen = !bOpen; cx2.notify(); }));
-    if (d.map.fog.length) buttons.child(btn("fog", "Not yet specified", d.map.fog.length, false, "mods/ranch-session/panel-right.svg", () => this.openActivityCard({
-      heading: "Not yet specified", title: shortName(d), cwd: this.wf.cwd,
+    if (d.map.fog.length) buttons.child(btn("fog", "Questions", d.map.fog.length, false, "mods/ranch-session/panel-right.svg", () => this.openActivityCard({
+      heading: "Open questions", title: shortName(d), cwd: this.wf.cwd,
       items: d.map.fog.map((f) => { const k = f.indexOf(":"); return { stamp: "", status: "pending", title: (k > 0 ? f.slice(0, k) : f).trim(), gist: k > 0 ? f.slice(k + 1).trim() : "", file: `${d.dir}/map.md` }; }),
     })));
     if (tl.length) buttons.child(btn("activity", "Activity", tl.length, false, "mods/ranch-session/panel-right.svg", () => this.openActivity(d, tl, shortName(d))));
