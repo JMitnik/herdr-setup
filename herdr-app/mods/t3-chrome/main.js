@@ -119,9 +119,7 @@ export default class WorkspaceChrome extends View {
       // T3's footer: 8 in and 4 above its row, whatever height the layout gives the block. Its two buttons a group's gap apart,
       // 8 to what follows (docs/internals/t3-tokens.md「规则」P3).
       return focusRoot(this, div().size_full().bg(t.chrome).px(8).pt(4).child(h_flex().h(32).gap(8).items_center()
-        .child(h_flex().id("footer-buttons").flex_none().gap(GROUP_GAP).items_center()
-          .child(button("settings", "mods/t3-chrome/icons/settings.svg", "Settings", () => run("app.settings"), "app.settings"))
-          .child(button("t3-settings", "mods/t3-chrome/icons/sliders-horizontal.svg", "Herdr T3 settings", () => run("t3-tabs.settings"), "t3-tabs.settings")))
+        // Settings and Herdr T3 settings are left out: both are in the command palette (⌘⇧P).
         .child(notice || this.projectDots(t))
         .when(Boolean(ready), el => el.child(tip(this, t, "app-update", `Update ${ready} downloaded. Click to restart`, stop(this, t, "app-update", div().id("app-update").h(32).px(12).flex_none().flex().items_center()
           .rounded_full().bg(alpha(t.accent, "26")).text_size(12).text_color(t.accent).hover(s => s.bg(alpha(t.accent, "40"))).on_hover(glow(this, "app-update"))
