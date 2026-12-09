@@ -2,6 +2,7 @@
 # Copy the Herdr + Ranch setup between this repo and this computer.
 #   ./sync.sh export    this computer -> repo (then commit and push)
 #   ./sync.sh install   repo -> this computer (then restart Herdr)
+#   ./sync.sh update    git pull, then install: the usual way to take changes made on the other computer
 set -eu
 REPO="$(cd "$(dirname "$0")" && pwd)"
 HERDR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
@@ -47,6 +48,10 @@ case "${1:-}" in
     "$RANCH/bin/ranch-tasks" install
     echo "Installed. Restart Herdr and pick the herdr-t3-ranch layout."
     ;;
+  update)
+    git -C "$REPO" pull --ff-only
+    exec "$0" install
+    ;;
   *)
-    echo "usage: $0 export|install" >&2; exit 2 ;;
+    echo "usage: $0 export|install|update" >&2; exit 2 ;;
 esac

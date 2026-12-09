@@ -56,7 +56,8 @@ On the computer where you changed something:
 git -C ~/code/herdr-setup add -A && git -C ~/code/herdr-setup commit -m "Update setup" && git -C ~/code/herdr-setup push
 ```
 
-On the other one: `git pull`, then `./sync.sh install`, and restart Herdr.
+On the other one: `~/code/herdr-setup/sync.sh update` (a `git pull`, then `install`). Mods reload by themselves; restart
+Herdr if a key binding or layout doesn't change.
 
 `install` adds and overwrites files but never deletes, so a mod you removed in the repo stays on the other computer
 until you delete it there.
