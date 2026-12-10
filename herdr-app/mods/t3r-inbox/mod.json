@@ -12,6 +12,11 @@
       "title": "New chat here",
       "command": "t3r-inbox.new-chat",
       "words": "new claude chat agent terminal tab same folder start"
+    },
+    {
+      "title": "Handoff to a new agent\u2026",
+      "command": "t3r-inbox.handoff",
+      "words": "handoff hand off new agent fresh restart claude prompt same terminal start over"
     }
   ]
 }

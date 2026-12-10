@@ -10,6 +10,7 @@
 // view, Wake, a pin or Settle ends it.
 
 import { forkChat, newChatHere } from "./fork.js";
+import { openHandoff, initHandoff, handoffView } from "./handoff.js";
 import { View } from "gpui-kit";
 import { v_flex, InputState, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, theme, shared, setShared, setAgentOrder, props, nextCommand, settings, layout, window } from "herdr";
@@ -58,6 +59,7 @@ export default class Inbox extends View {
     if (props()?.customSnooze) return initCustom(this, cx);
     if (props()?.editTags) return initTags(this, cx);
     if (props()?.editProject) return initProject(this, cx);
+    if (props()?.handoff) return initHandoff(this, cx);
     stopsInit(this, cx);
     this.worktrees = inboxWorktrees();
     this.ranch = new RanchInfo();
@@ -132,6 +134,7 @@ export default class Inbox extends View {
         // Fork this chat / New chat here (palette, and the right-click menu with the chat's terminal): see fork.js.
         else if (command === "fork" || command.startsWith("fork:")) forkChat(command.slice("fork:".length) || null);
         else if (command === "new-chat" || command.startsWith("new-chat:")) newChatHere(command.slice("new-chat:".length) || null);
+        else if (command === "handoff") openHandoff();
         // `t3r-inbox.project:<n>` (ctrl+1..5): 1 is every chat, 2.. the open projects in the footer's order.
         else if (command.startsWith("project:")) {
           const n = Number(command.slice("project:".length)), list = shared("ranch.projects") ?? [];
@@ -466,6 +469,7 @@ export default class Inbox extends View {
     if (props()?.customSnooze) return customView(this);
     if (props()?.editTags) return tagsView(this, theme());
     if (props()?.editProject) return projectView(this, theme());
+    if (props()?.handoff) return handoffView(this, theme());
     const t = theme(), zoom = Number(settings()?.zoom) || 1;
     const model = this.compute(cx, false), { pinned, out, busyRows, stuckRows, napRows, inView, work, stuck, nap, put } = model;
     const tree = v_flex().id("t3-inbox-root").relative().size_full().min_h(0).bg(t.chrome).text_size(14)
