@@ -1,7 +1,10 @@
 // Panel toggle: a small button that shows or hides the right-hand session panel.
 // It also watches the Cmd key: held 0.5s, it sets shared "cmd-hold" so the Inbox cards show the number cmd+N jumps to.
 import { View, div, svg } from "gpui-kit";
-import { theme, run, exec, setShared, shared, window, appHome, nextCommand } from "herdr";
+import { theme, run, exec, setShared, shared, window, appHome, nextCommand, layout } from "herdr";
+
+// Layout `node`'s descendant (or itself) with `id`, else null.
+const nodeOf = (node, id) => node?.id === id ? node : (node?.children ?? []).reduce((hit, c) => hit ?? nodeOf(c, id), null);
 
 export default class PanelToggle extends View {
   init(_p, cx) {
@@ -26,7 +29,8 @@ export default class PanelToggle extends View {
   async slide(cx, id, full, key) {
     if (this.busy?.[id]) return;
     (this.busy ||= {})[id] = true;
-    const open = shared(key) !== false;
+    // What shows, read from the layout: cmd+shift+d (layout.toggle) and a layout switch change it without this flag.
+    const node = nodeOf(layout(), id), open = node ? !node.hidden && (node.size?.px ?? full) > 1 : shared(key) !== false;
     const ms = 220, step = 16;
     const wait = (n) => new Promise((res) => cx.timer.after(n, () => res(undefined)));
     const ease = (x) => 1 - Math.pow(1 - x, 3);

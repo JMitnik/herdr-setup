@@ -149,6 +149,8 @@ export default class Tabs extends View {
         // The Inbox breadcrumb title's menu (t3-menu).
         else if (command.startsWith("pin:")) pin(command.slice("pin:".length));
         else if (command.startsWith("snooze:")) await this.snooze(command.slice("snooze:".length), cx);
+        // cmd+l: the Snooze times of the agent in view, its first row lit (t3-menu's "snooze", as its menu's Snooze opens).
+        else if (command === "snooze-menu") this.snoozeMenu();
         else if (command === "undo") await this.undo();
         else await this.navigation.handle(command, cx);
       }
@@ -197,6 +199,20 @@ export default class Tabs extends View {
 
   // `<address>:<wake ms>`, as an Inbox card's Snooze: the label, an Undo that wakes it, and the agent in view put away as Settle
   // puts it. Snooze is the Inbox's (docs/adr/0002). A time gone by is refused, as the card refuses it.
+  snoozeMenu() {
+    if (this.navigation.atHome || sidebarParts(layout()).stack?.active === "lists") return;
+    const f = { ...focused() }, every = agents(), all = terminals(), byAddress = new Map(all.map(k => [k.address, k]));
+    let address = f?.pane && !f.terminal ? (every.find(a => a.tab === f.tab && a.address === f.agent) ?? every.find(a => a.tab === f.tab))?.address
+      : f?.terminal ?? f?.agent ?? every.find(a => a.focused)?.address;
+    const seen = new Set();
+    while (address && !every.some(a => a.address === address) && !seen.has(address)) { seen.add(address); address = byAddress.get(address)?.parent; }
+    if (!address) return;
+    // Under the breadcrumb, where its title's menu hangs: past the sidebar when it shows.
+    const z = Number(settings()?.zoom) || 1, side = layoutNode(layout(), "sidebar"), left = side && !side.hidden ? (side.size?.px ?? 256) + 12 : 12;
+    openOverlay({ mod: "t3-menu", kind: "popup", width: 220, height: 230, at: { x: Math.round(left * z), y: Math.round(48 * z) },
+      props: { tab: "snooze", target: { address }, lit: 0 } });
+  }
+
   async snooze(arg, cx) {
     const i = arg.lastIndexOf(":"), address = arg.slice(0, i), at = Number(arg.slice(i + 1));
     if (!(at > Date.now())) return notify({ title: "Couldn't snooze the agent", body: "That time has passed. Choose another.", level: "warning" });
