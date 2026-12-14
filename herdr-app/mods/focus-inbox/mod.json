@@ -1,0 +1,22 @@
+{
+  "place": "none",
+  "title": "Inbox",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Fork this chat",
+      "command": "focus-inbox.fork",
+      "words": "fork branch copy duplicate claude chat agent session new tab"
+    },
+    {
+      "title": "New chat here",
+      "command": "focus-inbox.new-chat",
+      "words": "new claude chat agent terminal tab same folder start"
+    },
+    {
+      "title": "Handoff to a new agent\u2026",
+      "command": "focus-inbox.handoff",
+      "words": "handoff hand off new agent fresh restart claude prompt same terminal start over"
+    }
+  ]
+}
