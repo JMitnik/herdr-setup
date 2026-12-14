@@ -101,9 +101,9 @@ function agentItems(address) {
     [
       ...(rename ? [["Rename", "tab.rename", { id: a.tab }]] : []),
       // Ranch: a Claude chat's tags, edited in the Inbox's Tags dialog.
-      ...(a && a.app === "claude-code" ? [["Project…", "edit-project", { address }], ["Tags…", "edit-tags", { address }]] : []),
+      ...(a && (a.app === "claude-code" || a.app === "codex") ? [["Project…", "edit-project", { address }], ["Tags…", "edit-tags", { address }]] : []),
       // Fork: the same conversation in a new tab; New chat here: a fresh claude in this chat's folder (t3r-inbox/fork.js).
-      ...(a && a.app === "claude-code" ? [["Fork chat", `t3r-inbox.fork:${address}`, {}], ["New chat here", `t3r-inbox.new-chat:${address}`, {}]] : []),
+      ...(a && (a.app === "claude-code" || a.app === "codex") ? [["Fork chat", `t3r-inbox.fork:${address}`, {}], ["New chat here", `t3r-inbox.new-chat:${address}`, {}]] : []),
       ["Copy address", "copy", { text: address }],
       ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: address }]] : []),
     ],

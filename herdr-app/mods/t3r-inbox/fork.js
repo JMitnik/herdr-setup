@@ -1,5 +1,5 @@
-// Fork a Claude chat, or start a new one beside it: each in a new tab, in the chat's space and folder.
-// Fork = the same conversation under a new session id (`ranch-tasks fork`: claude --resume <id> --fork-session),
+// Fork a Claude or Codex chat, or start a new one beside it: each in a new tab, in the chat's space and folder.
+// Fork = the same conversation under a new session id (`ranch-tasks fork`: claude --resume <id> --fork-session, or codex fork <id>),
 // which also takes over the chat's project and tags. Reached from the right-click menu and the command palette.
 import { run, agents, terminals, spaces, focused } from "herdr";
 import { namer } from "./name.js";
@@ -11,7 +11,7 @@ function chatOf(address) {
   const all = agents();
   if (address) return all.find((a) => a.address === address) ?? null;
   const f = focused();
-  return all.find((a) => a.address === f?.terminal) ?? all.find((a) => a.tab === f?.tab && a.app === "claude-code") ?? all.find((a) => a.tab === f?.tab) ?? null;
+  return all.find((a) => a.address === f?.terminal) ?? all.find((a) => a.tab === f?.tab && (a.app === "claude-code" || a.app === "codex")) ?? all.find((a) => a.tab === f?.tab) ?? null;
 }
 
 function placeOf(a) {
@@ -34,5 +34,5 @@ export function forkChat(address) {
 export function newChatHere(address) {
   const a = chatOf(address);
   const args = a ? placeOf(a) : (focused()?.cwd ? { folder: focused().cwd } : {});
-  run("tab.new", { ...args, argv: ["/bin/zsh", "-lc", "exec claude"] });
+  run("tab.new", { ...args, argv: ["/bin/zsh", "-lc", a?.app === "codex" ? "exec codex" : "exec claude"] });
 }

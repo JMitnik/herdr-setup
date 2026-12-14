@@ -59,7 +59,7 @@ sends, with no exceptions (questions and one-line answers included):
    explicitly left pending with the reason stated). Never leave finished work
    marked pending or in_progress.
 4. When the plan changes, update the list (add, reword or remove tasks) before
-   continuing.${agent === "claude" ? `
+   continuing.${agent === "claude" || agent === "codex" ? `
 5. As the very last thing in your reply, after all other work, run
    \`${summaryCommandLine(home)} "Goal: ..." "Done: ..." "Open: ..."\` once. It shows
    in the panel's "Last run" card as a summary of the WHOLE session so far, not

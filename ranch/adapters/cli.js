@@ -457,16 +457,23 @@ function runSessionOf(args) {
  */
 function runFork(args) {
   const terminal = String(args[0] ?? "");
-  let session = null;
+  let session = null, app = null;
   try {
-    if (/^[A-Za-z0-9_-]+$/.test(terminal)) session = JSON.parse(readFileSync(terminalPath(homeDir(), terminal), "utf8"))?.session ?? null;
+    if (/^[A-Za-z0-9_-]+$/.test(terminal)) {
+      const raw = JSON.parse(readFileSync(terminalPath(homeDir(), terminal), "utf8"));
+      session = raw?.session ?? null;
+      app = agentApp(raw?.agent);
+    }
   } catch {}
   if (typeof session !== "string" || !/^[0-9a-f-]{8,}$/i.test(session)) {
-    console.log("echo 'ranch: no Claude chat to fork in that terminal'; exec \"${SHELL:-/bin/zsh}\" -l");
+    console.log("echo 'ranch: no Claude or Codex chat to fork in that terminal'; exec \"${SHELL:-/bin/zsh}\" -l");
     process.exitCode = 1;
     return;
   }
-  console.log(`export RANCH_FORK_OF=${session}; exec claude --resume ${session} --fork-session`);
+  // Codex forks by its own command; anything else is Claude's.
+  console.log(app === "codex"
+    ? `export RANCH_FORK_OF=${session}; exec codex fork ${session}`
+    : `export RANCH_FORK_OF=${session}; exec claude --resume ${session} --fork-session`);
 }
 
 /** A fork's first SessionStart: take over the parent chat's project and tags when it has none of its own. */
