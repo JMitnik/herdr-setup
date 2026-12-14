@@ -160,3 +160,16 @@ export function ticketNo(id) {
   const m = /^(\d+)/.exec(String(id ?? ""));
   return m ? `T-${m[1].padStart(2, "0")}` : null;
 }
+
+/** The map a chat means when nobody picked one, or null when that isn't clear. Only open maps count (a ticket not yet
+ *  closed), except that a map in the chat's own folder or an ancestor's wins, finished or not; else the only open one; else the only one touched in
+ *  the last two days; else none, so a fresh chat among several maps starts without one. */
+export function defaultMap(maps, cwd, now = Date.now()) {
+  const open = maps.filter((m) => m.tickets.some((x) => x.state !== "closed"));
+  const home = nearestMap(maps, cwd);
+  const parent = home ? home.dir.replace(/\/wayfinder$/, "") : null;
+  if (home && (cwd === parent || String(cwd).startsWith(`${parent}/`))) return home;
+  if (open.length === 1) return open[0];
+  const recent = open.filter((m) => m.tickets.some((x) => now - (x.mtime || 0) < 2 * 86400000));
+  return recent.length === 1 ? recent[0] : null;
+}

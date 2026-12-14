@@ -25,7 +25,7 @@ import {
   window as appWindow,
 } from "herdr";
 import { isViewerTab } from "./lib/file-viewer.js";
-import { WAYFINDER_SCRIPT, parseOutput, absPath, nearestMap, decisionTimeline, stampLabel, ticketNo } from "./lib/wayfinder.js";
+import { WAYFINDER_SCRIPT, parseOutput, absPath, nearestMap, defaultMap, decisionTimeline, stampLabel, ticketNo } from "./lib/wayfinder.js";
 import {
   STATUS_LABEL,
   relativeTime,
@@ -971,7 +971,7 @@ export default class RanchSession extends View {
       body.child(this.detailsSection(t, s, wfData, wfOff));
       body.child(this.statusSection(t, s) ?? this.emptySection(t, "Status", "Nothing reported yet."));
     } else body.child(this.emptySection(t, "Agent", "No agent in this tab."));
-    if (wfData && !wfOff) body.child(this.wayfinderCard(t, s, cx));
+    if (wfData && !wfData.none && !wfOff) body.child(this.wayfinderCard(t, s, cx));
     if (s.chosen && set.session.tasks) body.child(this.tasksCard(t, s, null));
     if (s.chosen) {
       const subs = this.subsCard(t, s);
@@ -1081,22 +1081,38 @@ export default class RanchSession extends View {
       const name = (m) => m.map.title.replace(/\s*[\u2013-].*$/, "").slice(0, 26);
       const decided = (m) => `${m.tickets.filter((x) => x.state === "closed").length}/${m.tickets.length} decided`;
       const pickOpen = this.wfMapOpen ?? false;
-      sec.child(row("wayfinder", "Wayfinder", wfOff ? "Off" : name(wf), {
+      const none = wfOff || wf.none;
+      sec.child(row("wayfinder", "Wayfinder", none ? "None" : name(wf), {
         icon: pickOpen ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg",
-        valueColor: wfOff ? t.dim : t.foreground, extra: wfOff ? "" : decided(wf),
+        valueColor: none ? t.dim : t.foreground, extra: none ? (wf.all.length ? `${wf.all.length} map${wf.all.length === 1 ? "" : "s"}` : "") : decided(wf),
         onClick: (_e, cx2) => { this.wfMapOpen = !pickOpen; cx2.notify(); },
       }));
       if (pickOpen) {
-        const pick = (id, label, on, extra, patch) => h_flex().id(`wf-pick-${id}`).gap(7).items_center().h(26).px(6).rounded(5).cursor_pointer()
+        // A row's text button (Archive, Restore) acts on its map without picking it.
+        const act = (id, label, fn) => div().id(`wf-act-${id}`).flex_none().px(5).h(18).rounded(4).text_size(11).text_color(t.dim).cursor_pointer()
+          .hover((h) => h.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx2) => { cx2.stop_propagation(); fn(); cx2.notify(); }).child(label);
+        const pick = (id, label, on, extra, patch, action = null) => h_flex().id(`wf-pick-${id}`).gap(7).items_center().h(26).px(6).rounded(5).cursor_pointer()
           .hover((h) => h.bg(t.hover))
-          .on_click((_e, cx2) => { this.wfSetPref(s.tab?.id, patch); this.wfMapOpen = false; cx2.notify(); })
+          .on_click((_e, cx2) => { if (patch) { this.wfSetPref(s.tab?.id, patch); this.wfMapOpen = false; } cx2.notify(); })
           .child(div().flex_none().size(6).rounded(3).bg(on ? t.done : "#00000000"))
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(on ? t.foreground : t.muted).child(label))
-          .when(Boolean(extra), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(extra)));
+          .when(Boolean(extra), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(extra)))
+          .when(Boolean(action), (el) => el.child(action));
+        const shelf = this.wfShelfOpen ?? false;
         sec.child(v_flex().ml(92).mb(4).gap(1).p(3).rounded(6).bg(t.raised).border(1).border_color(t.border)
           .children([
-            ...wf.all.map((m) => pick(m.dir, name(m), !wfOff && m.dir === wf.dir, decided(m), { map: m.dir, off: false })),
-            pick("off", "Off", wfOff, "", { off: true }),
+            ...wf.all.map((m) => pick(m.dir, name(m), !none && m.dir === wf.dir, decided(m), { map: m.dir, off: false },
+              act(`archive-${m.dir}`, "Archive", () => this.wfArchive(m.dir, true)))),
+            pick("off", "None", none, "", { off: true }),
+            ...(wf.archived.length ? [
+              h_flex().id("wf-shelf").gap(6).items_center().h(24).px(6).mt(2).rounded(5).cursor_pointer().hover((h) => h.bg(t.hover))
+                .on_click((_e, cx2) => { this.wfShelfOpen = !shelf; cx2.notify(); })
+                .child(div().flex_1().text_size(11.5).text_color(t.dim).child(`Archived ${wf.archived.length}`))
+                .child(svg(shelf ? "mods/ranch-session/chevron-down.svg" : "mods/ranch-session/chevron-right.svg").size(11).text_color(t.dim)),
+              ...(shelf ? wf.archived.map((m) => pick(`arch-${m.dir}`, name(m), false, decided(m), null,
+                act(`restore-${m.dir}`, "Restore", () => this.wfArchive(m.dir, false)))) : []),
+            ] : []),
           ]));
       }
     }
@@ -1969,10 +1985,24 @@ export default class RanchSession extends View {
         .catch(() => { if (w.cwd === cwd) w.data = []; })
         .finally(() => { w.at = Date.now(); w.busy = false; cx.notify(); });
     }
-    const all = (w.data ?? []).filter((m) => m.tickets.length);
-    if (!all.length) return null;
-    const picked = all.find((m) => m.dir === this.wfPref(s.tab?.id).map) ?? nearestMap(all, s.cwd);
-    return { ...picked, all };
+    const found = (w.data ?? []).filter((m) => m.tickets.length);
+    if (!found.length) return null;
+    // Archived maps stay out of the picker and are never chosen; Details lists them to restore.
+    const gone = new Set(this.wfArchived()), all = found.filter((m) => !gone.has(m.dir)), archived = found.filter((m) => gone.has(m.dir));
+    const pref = this.wfPref(s.tab?.id);
+    const picked = all.find((m) => m.dir === pref.map) ?? (pref.map && !gone.has(pref.map) ? null : defaultMap(all, s.cwd));
+    return picked ? { ...picked, all, archived } : { none: true, all, archived };
+  }
+
+  /** Maps put away from the panel (their absolute folders), kept across restarts. */
+  wfArchived() {
+    if (!this.wfGone) { try { this.wfGone = JSON.parse(localStorage.getItem("wayfinderArchived") ?? "[]") || []; } catch { this.wfGone = []; } }
+    return this.wfGone;
+  }
+
+  wfArchive(dir, on) {
+    this.wfGone = [...this.wfArchived().filter((d) => d !== dir), ...(on ? [dir] : [])];
+    try { localStorage.setItem("wayfinderArchived", JSON.stringify(this.wfGone)); } catch {}
   }
 
   /** Opens a map or ticket file in a read-only viewer tab (wayfinder-doc). */
@@ -2039,7 +2069,7 @@ export default class RanchSession extends View {
 
   wayfinderCard(t, s, cx) {
     const d = this.wfEnsure(s, cx);
-    if (!d) return null;
+    if (!d || d.none) return null;
     const open = true;
     const n = (k) => d.tickets.filter((x) => x.state === k);
     const closed = n("closed"), claimed = n("claimed"), front = n("frontier"), blocked = n("blocked");
