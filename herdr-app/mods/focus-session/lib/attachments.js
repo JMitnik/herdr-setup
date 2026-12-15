@@ -60,7 +60,7 @@ export function linkName(url) {
 export function looksLikeUrl(text) { return /^https?:\/\/\S+$/i.test(String(text ?? "").trim()); }
 
 export function makeFile(path) { return { id: newId(), kind: "file", path, name: path.split("/").pop(), added: Date.now() }; }
-export function makeLink(url) { const u = url.trim(); return { id: newId(), kind: "link", url: u, name: linkName(u), added: Date.now() }; }
+export function makeLink(url, title) { const u = url.trim(); return { id: newId(), kind: "link", url: u, name: String(title ?? "").trim() || linkName(u), added: Date.now() }; }
 
 /** Adds items to a chat (scope "chat", key = session id) or a folder (scope "folder", key = absolute folder). */
 export function addItems(store, scope, key, items) {

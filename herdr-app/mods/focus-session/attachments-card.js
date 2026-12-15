@@ -1,15 +1,15 @@
 // The Session panel's Attachments card: links to files and pages (a SOW, a Google Doc) that go into the chat's message
 // box with a click, not sent, so you add your question. Storage and paste rules: lib/attachments.js.
 import { div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { exec, home, readTextFile, writeTextFile, pickFiles, notify, run } from "herdr";
-import { STORE, IMAGE, parseStore, visibleItems, makeFile, makeLink, looksLikeUrl, addItems, removeItem, toggleSaved, pasteText } from "./lib/attachments.js";
+import { STORE, IMAGE, parseStore, visibleItems, makeFile, makeLink, linkName, looksLikeUrl, addItems, removeItem, toggleSaved, pasteText } from "./lib/attachments.js";
 
 const icon = (name, size, color) => svg(`mods/focus-session/att-${name}.svg`).size(size).flex_none().text_color(color);
 const READ_EVERY = 5000;
 
 /** Per view state: the file's last text (writeTextFile checks it), the parsed store, when it was read. */
-export function attachState() { return { text: null, store: parseStore(null), at: 0, busy: false, pasting: false }; }
+export function attachState() { return { text: null, store: parseStore(null), at: 0, busy: false, pasting: false, form: null }; }
 
 const storePath = () => home() + STORE;
 
@@ -104,10 +104,28 @@ export function attachmentsCard(view, t, s, cx) {
     try { paths = await pickFiles({ prompt: "Attach", multiple: true }); } catch {}
     if (paths?.length) addTo(paths.map(makeFile), cx);
   });
+  // Link: a small inline form, Title and URL, the URL taken from the clipboard when it holds one. Enter saves, Esc closes.
+  const closeForm = (cx) => { a.form = null; cx.notify(); };
+  const saveLink = (cx) => {
+    const f = a.form;
+    if (!f) return;
+    const url = String(f.url.value() ?? "").trim();
+    if (!looksLikeUrl(url)) { f.error = "Enter a link that starts with https://"; cx.notify(); return; }
+    addTo([makeLink(url, f.title.value())], cx);
+    closeForm(cx);
+  };
   const addLink = (cx) => {
-    const text = String(cx.read_from_clipboard() ?? "").trim();
-    if (!looksLikeUrl(text)) { notify({ title: "No link on the clipboard", body: "Copy a link first (a Google Doc's Share → Copy link), then click Link.", level: "info" }); return; }
-    addTo([makeLink(text)], cx);
+    if (a.form) { closeForm(cx); return; }
+    const clip = String(cx.read_from_clipboard() ?? "").trim();
+    const url = looksLikeUrl(clip) ? clip : "";
+    const title = InputState.new({ placeholder: url ? linkName(url) : "Title, e.g. Liantis SOW", value: "" });
+    const link = InputState.new({ placeholder: "https://docs.google.com/…", value: url });
+    for (const input of [title, link]) {
+      input.on("submit", (_e, cx) => saveLink(cx));
+      input.on("change", (_e, cx) => { if (a.form) a.form.error = null; cx.notify(); });
+    }
+    a.form = { title, url: link, error: null };
+    cx.timer.after(16, () => (url ? title : link).focus());
   };
 
   const head = h_flex().min_w(0).items_center().gap(4)
@@ -152,9 +170,28 @@ export function attachmentsCard(view, t, s, cx) {
     .child("Attach a SOW, notes or a Google Doc link. A click puts it in the message box; pin it to keep it for every chat in this folder. You can also drop files here."));
   if (mine.length) body.child(group("This chat", mine));
   if (kept.length) body.child(group(`Saved for ${String(cwd ?? "").split("/").pop() || "this folder"}`, kept));
+  if (a.form) {
+    const f = a.form;
+    const field = (label, input) => v_flex().gap(3)
+      .child(div().text_size(11).font_medium().text_color(t.dim).child(label))
+      .child(Input.new(input).h(28).rounded(6).border(1).border_color(t.border).bg(t.input ?? t.background).text_size(12.5).text_color(t.foreground));
+    body.child(v_flex().id("att-link-form").gap(8).p(10).mt(2).rounded(8).border(1).border_color(t.border)
+      .on_key_down((e, cx) => { if (e.keystroke === "escape") { cx.stop_propagation(); closeForm(cx); } })
+      .child(field("Title", f.title))
+      .child(field("URL", f.url))
+      .when(Boolean(f.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked ?? "#ff7e93").child(f.error)))
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().text_size(11).text_color(t.dim).child(chat ? "Adds it to this chat" : "Saves it for this folder"))
+        .child(button("att-link-cancel", "Cancel", null, closeForm))
+        .child(h_flex().id("att-link-save").h(24).px(10).flex_none().items_center().rounded(6).cursor_pointer()
+          .bg(t.foreground).text_color(t.background).text_size(12).font_medium()
+          .role("button").accessibility_label("Add link")
+          .on_click((_e, cx) => { cx.stop_propagation(); saveLink(cx); })
+          .child("Add"))));
+  }
   body.child(h_flex().gap(2).pt(2).items_center()
     .child(button("att-add-file", "File", "plus", addFiles, "Attach files"))
-    .child(button("att-add-link", "Link", "link", addLink, "Attach the link on the clipboard"))
+    .child(button("att-add-link", "Link", "link", addLink, "Attach a link"))
     .child(div().flex_1())
     .when(items.length > 1, (el) => el.child(button("att-paste-all", a.pasting ? "Pasting…" : "Paste all", "paperclip", (cx) => paste(view, s, items, {}, cx), "Paste every attachment into the chat"))));
   return card.child(body);
