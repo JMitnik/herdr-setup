@@ -18,27 +18,33 @@ export function attachEnsure(view, cx) {
   const a = view.att;
   if (a.busy || Date.now() - a.at < READ_EVERY) return;
   a.busy = true;
-  readTextFile(storePath()).then((text) => {
-    if (text !== a.text) { a.text = text; a.store = parseStore(text); cx.notify(); }
-  }).catch(() => {}).finally(() => { a.at = Date.now(); a.busy = false; });
+  cx.spawn(async (cx) => {
+    try {
+      const text = await readTextFile(storePath());
+      if (text !== a.text) { a.text = text; a.store = parseStore(text); cx.notify(); }
+    } catch {} finally { a.at = Date.now(); a.busy = false; }
+  });
 }
 
-/** Reads, changes and writes the store; retried once when another chat wrote in between. */
-async function change(view, mutate, cx) {
+/** Reads, changes and writes the store; retried once when another chat wrote in between. Runs in its own task, so the
+ *  click's context (gone by the time the file is written) is never used after a wait. */
+function change(view, mutate, cx) {
   const a = view.att;
-  for (let i = 0; i < 2; i++) {
-    const text = await readTextFile(storePath());
-    const store = mutate(parseStore(text));
-    const next = JSON.stringify(store, null, 2) + "\n";
-    try {
-      await writeTextFile(storePath(), next, text);
-      a.text = next; a.store = store; a.at = Date.now();
-      cx.notify();
-      return true;
-    } catch { /* stale: read again */ }
-  }
-  notify({ title: "Couldn't save the attachment", body: "Another window changed the list at the same moment. Try again.", level: "warning" });
-  return false;
+  cx.spawn(async (cx) => {
+    for (let i = 0; i < 3; i++) {
+      const text = await readTextFile(storePath());
+      const store = mutate(parseStore(text));
+      const next = JSON.stringify(store, null, 2) + "\n";
+      let written = false;
+      try { await writeTextFile(storePath(), next, text); written = true; } catch { /* stale: read again */ }
+      if (written) {
+        a.text = next; a.store = store; a.at = Date.now();
+        cx.notify();
+        return;
+      }
+    }
+    notify({ title: "Couldn't save the attachment", body: "Another window changed the list at the same moment. Try again.", level: "warning" });
+  });
 }
 
 /** Puts each item into the chat's message box, one paste each (an image path must be a paste of its own), not sent. */
@@ -93,7 +99,11 @@ export function attachmentsCard(view, t, s, cx) {
 
   // New items are this chat's; the pin saves one for the folder. Without a session id yet, they go to the folder.
   const addTo = (list, cx) => change(view, (st) => chat ? addItems(st, "chat", chat, list) : addItems(st, "folder", cwd, list), cx);
-  const addFiles = (cx) => pickFiles({ prompt: "Attach", multiple: true }).then((paths) => { if (paths?.length) addTo(paths.map(makeFile), cx); });
+  const addFiles = (cx) => cx.spawn(async (cx) => {
+    let paths = null;
+    try { paths = await pickFiles({ prompt: "Attach", multiple: true }); } catch {}
+    if (paths?.length) addTo(paths.map(makeFile), cx);
+  });
   const addLink = (cx) => {
     const text = String(cx.read_from_clipboard() ?? "").trim();
     if (!looksLikeUrl(text)) { notify({ title: "No link on the clipboard", body: "Copy a link first (a Google Doc's Share → Copy link), then click Link.", level: "info" }); return; }
