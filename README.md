@@ -22,6 +22,9 @@ Not included, because it only makes sense on one computer: Herdr's open spaces a
 - **Project icons**: give a project a [Phosphor](https://phosphoricons.com) icon (MIT, all 1,512 bundled) and a color, in
   right-click → Project… (with icon search) or `ranch-tasks project-style "<name>" --icon briefcase --color teal`. Stored in
   `~/.herdr/ranch/projects.json`; shown in the chat rows, Session Details and the sidebar footer.
+- **Attachments** (Session panel): attach files and links (a SOW, a Google Doc). A click puts one in the chat's message box,
+  not sent: documents as their text, images as `[Image #n]`, links as the link. Pin one to keep it for every chat in that
+  folder and its subfolders. Stored in `~/.herdr/ranch/attachments.json`.
 - **Run status**: every agent run ends with `Done`, `Pending`, `Input needed` or `Blocked`, one line on why, and a next
   step, shown at the top of the Session panel.
 - **Sidebar shelves**: Working, **Blocked** (snooze the whole shelf to tomorrow or later), **Saved** (put a chat away,

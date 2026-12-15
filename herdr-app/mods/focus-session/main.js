@@ -3,6 +3,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import * as stacked from "./stacked.js";
+import { attachState, attachmentsCard } from "./attachments-card.js";
 import { TicketReader } from "./reader.js";
 import { readerSpec, findPage } from "./lib/reader-model.js";
 import { v_flex, h_flex } from "gpui-base";
@@ -1022,6 +1023,9 @@ export default class RanchSession extends View {
         for (const card of this.subTaskCards(t, s)) body.child(card);
       const summary = this.summaryCard(t, s);
       if (summary) body.child(summary);
+      // Attachments: files and links that go into the chat's message box with a click (attachments-card.js).
+      if (!this.att) this.att = attachState();
+      body.child(attachmentsCard(this, t, s, cx));
     }
     if (set.session.git) {
       const git = this.gitCard(t, s, set);
