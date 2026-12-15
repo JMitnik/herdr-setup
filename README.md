@@ -19,6 +19,9 @@ Not included, because it only makes sense on one computer: Herdr's open spaces a
 - **Layout `herdr-t3-ranch`**: T3-style tabs and sidebar (`t3r-inbox`) with a Session Details panel (`ranch-session`).
 - **Layout `inbox-focus`** (⌘⌥I): an inbox-first sidebar (`focus-inbox`) with Snoozed and Settled docked at the bottom,
   plus `focus-chrome`, `focus-session`, `focus-menu` and `focus-toast`. Its dark theme uses slate blue-grey backgrounds.
+- **Project icons**: give a project a [Phosphor](https://phosphoricons.com) icon (MIT, all 1,512 bundled) and a color, in
+  right-click → Project… (with icon search) or `ranch-tasks project-style "<name>" --icon briefcase --color teal`. Stored in
+  `~/.herdr/ranch/projects.json`; shown in the chat rows, Session Details and the sidebar footer.
 - **Run status**: every agent run ends with `Done`, `Pending`, `Input needed` or `Blocked`, one line on why, and a next
   step, shown at the top of the Session panel.
 - **Sidebar shelves**: Working, **Blocked** (snooze the whole shelf to tomorrow or later), **Saved** (put a chat away,

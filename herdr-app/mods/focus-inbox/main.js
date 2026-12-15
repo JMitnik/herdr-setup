@@ -30,6 +30,7 @@ import { inboxActions } from "./actions.js";
 import { savedList, reopenChat } from "./saved.js";
 import { initTags, tagsView } from "./tags-dialog.js";
 import { initProject, projectView } from "./project-dialog.js";
+import { loadStyles } from "./project-style.js";
 import { confirmClear } from "./clear-settled.js";
 import { inboxDrag } from "./drag.js";
 import { inboxRowView } from "./row-view.js";
@@ -130,6 +131,9 @@ export default class Inbox extends View {
     this.keys = cx.focus_handle();
     // "Working 9s" counts up only while such a card shows.
     // Render says so again each time, so a list hidden meanwhile draws nothing.
+    // Project icons and colors (~/.herdr/ranch/projects.json), for every mod that draws a project.
+    loadStyles(cx);
+    cx.timer.every(3000, (cx) => loadStyles(cx));
     cx.timer.every(1000, (cx) => {
       if (props()?.home) this.compute(cx);
       if (this.ticking) { this.ticking = false; cx.notify(); }

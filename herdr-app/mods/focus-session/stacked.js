@@ -3,6 +3,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { openOverlay, run } from "herdr";
 import { sessionInfo, projectTone } from "./lib/presentation.js";
+import { projectStyle } from "./project-style.js";
 import { alpha } from "./lib/color.js";
 import { ticketNo, decisionTimeline } from "./lib/wayfinder.js";
 import { ageLabel } from "./gitctx.js";
@@ -48,7 +49,10 @@ export function details(view,t,s) {
       .child(act ? control(field.hover(h => h.bg(t.hover)), "det-" + glyph, "Edit " + label, act) : field));
   };
   row("Project","layers", el => {
-    if(info.project) el.child(icon("layers",16,projectTone(info.project)));
+    if(info.project) {
+      const st = projectStyle(info.project, t), tone = st?.color ?? projectTone(info.project);
+      el.child(st?.icon ? svg(st.icon).size(16).flex_none().text_color(tone) : icon("layers",16,tone));
+    }
     el.child(div().min_w(0).truncate().text_color(info.project ? t.foreground : t.muted).child(info.project || "Set project…"));
   }, () => view.editProject(s));
   row("Tags","tag", el => {

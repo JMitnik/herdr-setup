@@ -10,6 +10,7 @@ import { programIcon } from "./program.js";
 import { statusMark } from "./status-mark.js";
 import { alpha } from "./color.js";
 import { sessionInfo, projectTone } from "./presentation.js";
+import { projectStyle } from "./project-style.js";
 import { stop, within } from "./focus.js";
 import { snoozeButton } from "./snooze.js";
 import { SLIM } from "./list-view.js";
@@ -54,7 +55,10 @@ export function inboxRowView(view, t, model, actions, drag) {
     const limit = !tags.length || compact ? 0 : (view.width || 390) < 280 ? 1 : 2;
     const more = tags.length - limit;
     const projectEl = h_flex().min_w(0).items_center().gap(5).flex_shrink(1)
-      .child(icon(project ? "layers" : "folder", 14, project ? projectTone(project) : t.muted))
+      .child((() => {
+        const st = projectStyle(project, t), tone = st?.color ?? (project ? projectTone(project) : t.muted);
+        return st?.icon ? svg(st.icon).size(14).flex_none().text_color(tone) : icon(project ? "layers" : "folder", 14, tone);
+      })())
       .child(div().min_w(0).truncate().child(project || space));
     const line = h_flex().min_w(0).items_center().gap(7).text_size(12).text_color(t.muted)
       .child(editable(projectEl, a, ghost, "project", project ? "Edit project " + project : "Set project"));

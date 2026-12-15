@@ -18,6 +18,7 @@ import { hookError, homeDir, recordSharedPr, sessionPath, terminalPath, updateSt
 import { parsePlanArgs, planSummary } from "./plan.js";
 import { resolveTerminal } from "./daemon-terminal.js";
 import { agentApp, normalizeTags, normalizeProject } from "../lib/tasks.js";
+import { PROJECT_COLORS, normalizeColor, normalizeIcon, readStyles, setStyle } from "../lib/project-styles.js";
 import { applyAntigravity } from "./antigravity.js";
 import { applyClaude } from "./claude.js";
 import { applyCodex } from "./codex.js";
@@ -560,7 +561,49 @@ function runTags(args) {
  * `ranch-tasks project [<name>|clear]`: the current chat's project (one per chat), kept in the session store and
  * mirrored to the terminal's `ranch.project` label; the sidebar groups and filters chats by it. No argument prints it.
  */
+/** Pulls `--icon <name>` and `--color <name>` out of args; null when invalid (after printing why). */
+function styleFlags(args) {
+  const rest = [], style = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const m = /^--(icon|color)(?:=(.*))?$/.exec(a);
+    if (!m) { rest.push(a); continue; }
+    const raw = m[2] ?? args[++i] ?? "";
+    if (m[1] === "icon") {
+      const icon = raw.toLowerCase() === "none" ? "" : normalizeIcon(raw);
+      if (raw && raw.toLowerCase() !== "none" && !icon) { console.error(`ranch: "${raw}" is not an icon name (Phosphor, e.g. briefcase)`); return null; }
+      style.icon = icon;
+    } else {
+      const color = raw.toLowerCase() === "none" ? "" : normalizeColor(raw);
+      if (raw && raw.toLowerCase() !== "none" && !color) { console.error(`ranch: "${raw}" is not a color (${PROJECT_COLORS.join(", ")})`); return null; }
+      style.color = color;
+    }
+  }
+  return { rest, style };
+}
+
+/**
+ * `ranch-tasks project-style [<name> [--icon <phosphor name>] [--color <name>] | <name> clear]`: a project's icon and
+ * color for the Herdr sidebar, in ~/.herdr/ranch/projects.json. Works outside Herdr. No argument prints every style.
+ */
+function runProjectStyle(args) {
+  const parsed = styleFlags(args);
+  if (!parsed) { process.exitCode = 1; return; }
+  const words = parsed.rest.join(" ").trim();
+  if (!words) { console.log(JSON.stringify(readStyles(homeDir()), null, 2)); return; }
+  const clear = / clear$/i.test(words);
+  const name = normalizeProject(clear ? words.replace(/ clear$/i, "") : words);
+  if (!name) { console.error("ranch: name a project"); process.exitCode = 1; return; }
+  if (!clear && !Object.keys(parsed.style).length) { console.log(JSON.stringify(readStyles(homeDir())[name] ?? null)); return; }
+  const now = setStyle(homeDir(), name, clear ? { clear: true } : parsed.style);
+  console.log(`${name}: ${now ? JSON.stringify(now) : "(no style)"}`);
+}
+
 function runProject(args) {
+  const parsed = styleFlags(args);
+  if (!parsed) { process.exitCode = 1; return; }
+  const style = parsed.style;
+  args = parsed.rest;
   if (!process.env.HC_TERMINAL_ID) {
     console.error("ranch: not inside Herdr (HC_TERMINAL_ID is not set)");
     process.exitCode = 1;
@@ -592,6 +635,7 @@ function runProject(args) {
     return;
   }
   if (setting) labelProject(process.env.HC_TERMINAL_ID, project);
+  if (project && Object.keys(style).length) setStyle(homeDir(), project, style);
   console.log(project || "(no project)");
 }
 
@@ -769,7 +813,7 @@ function humanUpdate(result) {
 }
 
 const USAGE =
-  'usage: ranch-tasks <claude|codex|pi|antigravity|plan "<status>: <title>" ...|summary "<line>" ...|project [<name>|clear]|fork <terminal>|outcome <done|pending|input|blocked> "<line>" ["<next step>"]|doctor [--json]|install [--yes] [--no-instructions] [--agents claude,codex,opencode,pi,antigravity]|uninstall [--yes]|status [--json]|update [check] [--yes] [--json]|gc>';
+  'usage: ranch-tasks <claude|codex|pi|antigravity|plan "<status>: <title>" ...|summary "<line>" ...|project [<name>|clear] [--icon <name>] [--color <name>]|project-style [<name> [--icon <name>] [--color <name>]|<name> clear]|fork <terminal>|outcome <done|pending|input|blocked> "<line>" ["<next step>"]|doctor [--json]|install [--yes] [--no-instructions] [--agents claude,codex,opencode,pi,antigravity]|uninstall [--yes]|status [--json]|update [check] [--yes] [--json]|gc>';
 
 export async function main(argv) {
   const [command = "", ...rest] = argv ?? [];
@@ -814,6 +858,10 @@ export async function main(argv) {
   }
   if (command === "project") {
     runProject(rest);
+    return;
+  }
+  if (command === "project-style") {
+    runProjectStyle(rest);
     return;
   }
   if (command === "session-of") {
