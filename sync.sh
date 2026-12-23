@@ -4,6 +4,7 @@
 #   ./sync.sh install   repo -> this computer (then restart Herdr)
 #   ./sync.sh update    git pull, then install: the usual way to take changes made on the other computer
 #   ./sync.sh prompt    print next steps and a prompt that starts an orchestrator
+# Each step says what it will change and asks first. Add --yes (or -y) to answer yes to all of them.
 set -eu
 REPO="$(cd "$(dirname "$0")" && pwd)"
 HERDR="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
@@ -17,6 +18,23 @@ RANCH_ITEMS="adapters bin lib package.json"
 # Claude Code / Codex: the orchestration rules and the /orchestrate skill (Herdr workers via hc).
 CLAUDE_DIR="$HOME/.claude"
 CLAUDE_SKILLS="orchestrate"
+
+YES=0
+for a in "$@"; do case "$a" in -y|--yes) YES=1 ;; esac; done
+
+say() { printf '%s\n' "$*"; }
+# Show what a step will do, then ask. Returns 0 for yes. Asks on the terminal even when output is piped.
+ask() {
+  say ""
+  say "== $1"
+  shift
+  for line in "$@"; do say "   $line"; done
+  if [ "$YES" = 1 ]; then say "   (--yes: going ahead)"; return 0; fi
+  if ! ( : </dev/tty ) 2>/dev/null; then say "   No terminal to ask on; rerun with --yes to go ahead." >&2; exit 1; fi
+  printf '   Go ahead? [y/N] '
+  read -r reply </dev/tty || reply=""
+  case "$reply" in y|Y|yes|YES) return 0 ;; *) say "   Skipped."; return 1 ;; esac
+}
 
 # What to do next, and a prompt that starts an orchestrator in a new Claude Code chat.
 show_prompt() {
@@ -41,45 +59,70 @@ TXT
 
 case "${1:-}" in
   export)
-    mkdir -p "$REPO/herdr-app" "$REPO/ranch"
-    for i in $HERDR_ITEMS; do
-      if [ -d "$HERDR/$i" ]; then rsync -a --delete $EXCLUDES "$HERDR/$i/" "$REPO/herdr-app/$i/"
-      elif [ -f "$HERDR/$i" ]; then cp "$HERDR/$i" "$REPO/herdr-app/$i"; fi
-    done
-    for i in $RANCH_ITEMS; do
-      if [ -d "$RANCH/$i" ]; then rsync -a --delete $EXCLUDES "$RANCH/$i/" "$REPO/ranch/$i/"
-      else cp "$RANCH/$i" "$REPO/ranch/$i"; fi
-    done
-    mkdir -p "$REPO/claude/skills"
-    cp "$CLAUDE_DIR/ORCHESTRATION.md" "$REPO/claude/ORCHESTRATION.md"
-    for k in $CLAUDE_SKILLS; do rsync -a --delete $EXCLUDES "$CLAUDE_DIR/skills/$k/" "$REPO/claude/skills/$k/"; done
-    echo "Exported. Review with: git -C \"$REPO\" status"
+    if ask "Export: this computer -> repo ($REPO)" \
+      "Copies Herdr config ($HERDR_ITEMS) from $HERDR into herdr-app/." \
+      "Copies the Ranch CLI ($RANCH_ITEMS) from $RANCH into ranch/." \
+      "Copies $CLAUDE_DIR/ORCHESTRATION.md and the skills ($CLAUDE_SKILLS) into claude/." \
+      "Files removed on this computer are removed in the repo too. Nothing is committed or pushed."; then
+      mkdir -p "$REPO/herdr-app" "$REPO/ranch" "$REPO/claude/skills"
+      for i in $HERDR_ITEMS; do
+        if [ -d "$HERDR/$i" ]; then rsync -a --delete $EXCLUDES "$HERDR/$i/" "$REPO/herdr-app/$i/"
+        elif [ -f "$HERDR/$i" ]; then cp "$HERDR/$i" "$REPO/herdr-app/$i"; fi
+      done
+      for i in $RANCH_ITEMS; do
+        if [ -d "$RANCH/$i" ]; then rsync -a --delete $EXCLUDES "$RANCH/$i/" "$REPO/ranch/$i/"
+        else cp "$RANCH/$i" "$REPO/ranch/$i"; fi
+      done
+      cp "$CLAUDE_DIR/ORCHESTRATION.md" "$REPO/claude/ORCHESTRATION.md"
+      for k in $CLAUDE_SKILLS; do rsync -a --delete $EXCLUDES "$CLAUDE_DIR/skills/$k/" "$REPO/claude/skills/$k/"; done
+      say "   Exported. Review with: git -C \"$REPO\" status, then commit and push."
+    fi
     ;;
   install)
     command -v rsync >/dev/null || { echo "rsync is needed" >&2; exit 1; }
-    mkdir -p "$HERDR" "$RANCH"
     stamp="$(date +%Y%m%d-%H%M%S)"
-    # Keep what was there, once per install, so nothing is lost.
-    for i in $HERDR_ITEMS; do
-      [ -e "$HERDR/$i" ] && { mkdir -p "$HERDR/.backup-$stamp"; cp -R "$HERDR/$i" "$HERDR/.backup-$stamp/"; }
-    done
-    for i in $HERDR_ITEMS; do
-      if [ -d "$REPO/herdr-app/$i" ]; then rsync -a "$REPO/herdr-app/$i/" "$HERDR/$i/"
-      elif [ -f "$REPO/herdr-app/$i" ]; then cp "$REPO/herdr-app/$i" "$HERDR/$i"; fi
-    done
-    for i in $RANCH_ITEMS; do
-      if [ -d "$REPO/ranch/$i" ]; then rsync -a "$REPO/ranch/$i/" "$RANCH/$i/"
-      else cp "$REPO/ranch/$i" "$RANCH/$i"; fi
-    done
-    chmod +x "$RANCH/bin/ranch-tasks"
-    # Hooks in ~/.claude/settings.json and ~/.claude/RANCH.md, written with this computer's paths.
-    "$RANCH/bin/ranch-tasks" install
-    # Orchestration rules: ~/.claude/ORCHESTRATION.md, imported from ~/.claude/CLAUDE.md, and the same text
-    # in ~/.codex/AGENTS.md, each between orchestration markers so the rest of those files is left alone.
-    mkdir -p "$CLAUDE_DIR/skills"
-    cp "$REPO/claude/ORCHESTRATION.md" "$CLAUDE_DIR/ORCHESTRATION.md"
-    for k in $CLAUDE_SKILLS; do rsync -a "$REPO/claude/skills/$k/" "$CLAUDE_DIR/skills/$k/"; done
-    python3 -I - "$CLAUDE_DIR/CLAUDE.md" "$HOME/.codex/AGENTS.md" "$REPO/claude/ORCHESTRATION.md" <<'PY'
+    say "Install: repo -> this computer. Three steps; each asks first and can be skipped."
+
+    if ask "1/3 Herdr config -> $HERDR" \
+      "Copies $HERDR_ITEMS from the repo over yours." \
+      "Your current copies are kept first in $HERDR/.backup-$stamp/." \
+      "Files you have that the repo doesn't are left alone."; then
+      mkdir -p "$HERDR"
+      for i in $HERDR_ITEMS; do
+        [ -e "$HERDR/$i" ] && { mkdir -p "$HERDR/.backup-$stamp"; cp -R "$HERDR/$i" "$HERDR/.backup-$stamp/"; }
+      done
+      for i in $HERDR_ITEMS; do
+        if [ -d "$REPO/herdr-app/$i" ]; then rsync -a "$REPO/herdr-app/$i/" "$HERDR/$i/"
+        elif [ -f "$REPO/herdr-app/$i" ]; then cp "$REPO/herdr-app/$i" "$HERDR/$i"; fi
+      done
+      say "   Done."
+    fi
+
+    if ask "2/3 Ranch CLI -> $RANCH, plus its Claude hooks" \
+      "Copies $RANCH_ITEMS from the repo over yours (task stores, logs and backups are not touched)." \
+      "Then runs 'ranch-tasks install', which adds Ranch's hooks to ~/.claude/settings.json" \
+      "and writes ~/.claude/RANCH.md, the rule that makes agents report their tasks."; then
+      mkdir -p "$RANCH"
+      for i in $RANCH_ITEMS; do
+        if [ -d "$REPO/ranch/$i" ]; then rsync -a "$REPO/ranch/$i/" "$RANCH/$i/"
+        else cp "$REPO/ranch/$i" "$RANCH/$i"; fi
+      done
+      chmod +x "$RANCH/bin/ranch-tasks"
+      # Already confirmed above; it still lists each file it changed and the backups it kept.
+      "$RANCH/bin/ranch-tasks" install --yes
+      say "   Done."
+    fi
+
+    if ask "3/3 Orchestration rules and the /orchestrate skill -> $CLAUDE_DIR" \
+      "Writes $CLAUDE_DIR/ORCHESTRATION.md and $CLAUDE_DIR/skills/{$CLAUDE_SKILLS}." \
+      "Adds '@ORCHESTRATION.md' to $CLAUDE_DIR/CLAUDE.md, and the rules to ~/.codex/AGENTS.md if Codex is set up," \
+      "each between orchestration markers; the rest of those files stays as it is." \
+      "Both files are kept first as *.backup-$stamp."; then
+      mkdir -p "$CLAUDE_DIR/skills"
+      for f in "$CLAUDE_DIR/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do [ -f "$f" ] && cp "$f" "$f.backup-$stamp"; done
+      cp "$REPO/claude/ORCHESTRATION.md" "$CLAUDE_DIR/ORCHESTRATION.md"
+      for k in $CLAUDE_SKILLS; do rsync -a "$REPO/claude/skills/$k/" "$CLAUDE_DIR/skills/$k/"; done
+      python3 -I - "$CLAUDE_DIR/CLAUDE.md" "$HOME/.codex/AGENTS.md" "$REPO/claude/ORCHESTRATION.md" <<'PY'
 import os, re, sys
 claude, codex, rules = sys.argv[1:]
 B, E = "<!-- orchestration:begin -->", "<!-- orchestration:end -->"
@@ -94,16 +137,24 @@ put(claude, "@ORCHESTRATION.md")
 if os.path.isdir(os.path.dirname(codex)):
     put(codex, open(rules).read())
 PY
-    echo "Installed."
+      say "   Done."
+    fi
+
+    say ""
+    say "Install finished."
     show_prompt
     ;;
   update)
-    git -C "$REPO" pull --ff-only
-    exec "$0" install
+    if ask "Update: get the latest setup from GitHub" \
+      "Runs 'git pull --ff-only' in $REPO (no merges; stops if your copy has diverged)." \
+      "Then runs install, which asks again before each change."; then
+      git -C "$REPO" pull --ff-only
+      if [ "$YES" = 1 ]; then exec "$0" install --yes; else exec "$0" install; fi
+    fi
     ;;
   prompt)
     show_prompt
     ;;
   *)
-    echo "usage: $0 export|install|update|prompt" >&2; exit 2 ;;
+    echo "usage: $0 export|install|update|prompt [--yes]" >&2; exit 2 ;;
 esac

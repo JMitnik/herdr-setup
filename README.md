@@ -10,7 +10,7 @@ coding agents (Claude Code first) report their tasks and run status into Herdr's
 | `herdr-app/` | `~/.config/herdr-app/` | `mods/`, `layouts/`, `themes/`, `keys.json`, `settings.json`, `installed.json` |
 | `ranch/` | `~/.herdr/ranch/` | The Ranch CLI (`bin/ranch-tasks`), its adapters and shared lib |
 | `claude/` | `~/.claude/` (and `~/.codex/AGENTS.md`) | `ORCHESTRATION.md`: sub-agents run as Herdr workers via `hc`; `skills/orchestrate`: the `/orchestrate` skill. Install adds the rules between `orchestration` markers in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, leaving the rest alone |
-| `sync.sh` | | Copies between this repo and a computer; `./sync.sh prompt` prints next steps and an orchestrator prompt |
+| `sync.sh` | | Copies between this repo and a computer; `./sync.sh prompt` prints next steps and an orchestrator prompt. Every step says what it will change and asks first (`--yes` answers yes to all) |
 
 Not included, because it only makes sense on one computer: Herdr's open spaces and window state (`view.json`,
 `window.json`, `shared.json`, `data/`), telemetry, and Ranch's task stores, logs and backups.
