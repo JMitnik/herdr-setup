@@ -17,6 +17,11 @@
       "title": "Handoff to a new agent\u2026",
       "command": "focus-inbox.handoff",
       "words": "handoff hand off new agent fresh restart claude prompt same terminal start over"
+    },
+    {
+      "title": "Open Chief of Staff",
+      "command": "focus-inbox.chief-of-staff",
+      "words": "chief of staff dashboard overview projects deadlines transcripts meetings briefing"
     }
   ]
 }

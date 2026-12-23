@@ -18,6 +18,8 @@ import { h_flex, v_flex, InputState, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, theme, shared, setShared, setAgentOrder, props, nextCommand, settings, layout, window } from "herdr";
 import { modStatus, programOf, namer } from "./name.js";
 import { threadIndex, threadBlock } from "./threads.js";
+import { focusPane } from "./zoom.js";
+import { chiefStrip, openChief } from "./chief-strip.js";
 import { openWorkerPeek, initWorkerPanel, workerPanelView } from "./worker-peek.js";
 import { initRenameWorker, renameWorkerView } from "./rename-worker.js";
 import { descendants, ownStatus, stillSettled } from "./tree.js";
@@ -163,6 +165,8 @@ export default class Inbox extends View {
         else if (command === "handoff") openHandoff();
         // `focus-inbox.peek-worker:<address>`: a worker in the peek dialog with its status sidebar (worker-peek.js).
         else if (command.startsWith("peek-worker:")) openWorkerPeek(command.slice("peek-worker:".length));
+        // `focus-inbox.chief-of-staff`: show the Chief of Staff tab (mods/chief-of-staff), opening it the first time.
+        else if (command === "chief-of-staff") openChief();
         // `focus-inbox.project:<n>` (ctrl+1..5): 1 is every chat, 2.. the open projects in the footer's order.
         else if (command.startsWith("project:")) {
           const n = Number(command.slice("project:".length)), list = shared("ranch.projects") ?? [];
@@ -417,6 +421,9 @@ export default class Inbox extends View {
       const ix = threadIndex(all), listed = new Set(every.map((a) => a.address));
       this.threadState = { ix, named: new Map(every.map((a) => [a.address, a])) };
       every = every.filter((a) => a.mod || !ix.under(a.address, listed));
+      // The Chief of Staff agent is shown by its dashboard tab (mods/chief-of-staff), so it gets no card of its own.
+      // It has its own strip on top (chief-strip.js), so neither its tab nor its agent gets a card.
+      every = every.filter((a) => a.mod !== "chief-of-staff" && (a.mod || all.find((k) => k.address === a.address)?.name !== "chief-of-staff"));
     } else this.threadState = null;
     const inView = inboxInView(every, all, f);
     // As T3's route reveal: an agent brought into view from elsewhere (a key, the picker, its pane) that the space
@@ -623,6 +630,7 @@ export default class Inbox extends View {
           .child(div().min_w(0).truncate().text_size(25).font_family("Helvetica Neue").font_weight(700).text_color(t.foreground).child(filters[this.lens || 0][0]))
           .child(div().flex_none().text_size(14).text_color(t.muted).child(String(this.lens === 4 ? put.length : ordered.length - nap.length - put.length))))
         .child(densitySwitch(this, t)))
+      .when(Boolean(props()?.threads) && !this.searchOpen, (el) => el.child(chiefStrip(this, t)))
       .child(tree.flex_1().min_w(0));
     return h_flex().size_full().border_r(1).border_color(t.border).child(rail).child(focusRoot(this,body));
   }

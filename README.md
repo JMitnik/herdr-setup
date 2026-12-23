@@ -10,6 +10,7 @@ coding agents (Claude Code first) report their tasks and run status into Herdr's
 | `herdr-app/` | `~/.config/herdr-app/` | `mods/`, `layouts/`, `themes/`, `keys.json`, `settings.json`, `installed.json` |
 | `ranch/` | `~/.herdr/ranch/` | The Ranch CLI (`bin/ranch-tasks`), its adapters and shared lib |
 | `claude/` | `~/.claude/` (and `~/.codex/AGENTS.md`) | `ORCHESTRATION.md`: sub-agents run as Herdr workers via `hc`; `skills/orchestrate`: the `/orchestrate` skill. Install adds the rules between `orchestration` markers in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, leaving the rest alone |
+| `chief-of-staff/` | `~/chief-of-staff/` (by hand, see below) | The Chief of Staff agent's rules (`CLAUDE.md`), with example names. Its `state.json` is personal and never in the repo |
 | `sync.sh` | | Copies between this repo and a computer; `./sync.sh prompt` prints next steps and an orchestrator prompt. Every step says what it will change and asks first (`--yes` answers yes to all) |
 
 Not included, because it only makes sense on one computer: Herdr's open spaces and window state (`view.json`,
@@ -83,3 +84,56 @@ ranch-tasks reopen <session-id>                                  # how a saved c
 
 `input` means the agent waits on you (an answer, a login, access); `blocked` means it waits on someone or something
 else. The 2-3 words show under the chat's title.
+
+## Chief of Staff
+
+A Claude Code agent that does a round now and then (mail, calendar, Drive, transcripts, your Herdr chats, Things) and
+turns what it finds into tasks for you to approve, in a dashboard tab in Herdr. It never sends mail or does project work
+itself: it proposes, drafts and checks; you decide.
+
+**What you get**
+- **Inbox strip**: a "Chief" strip at the top of the Threads sidebar with the next deadline and how many tasks wait on
+  you. A click opens the dashboard (also: palette → "Open Chief of Staff").
+- **Overview**: a summary, what waits on you, projects, and a right sidebar with deadlines and the agents working on tasks.
+- **Tasks**, laid out as an inbox: Proposed, Approved, Check, Snoozed and Closed, each a folding header.
+  - **Approve ▾**: start a new agent on it (in the project's folder, and it claims the task), give it to an agent that
+    runs already, or send it to the Chief. Mail is only ever drafted in Gmail.
+  - **Snooze ▾** (the Inbox's snooze times) and **Reject** are written to `state.json` at once, without the agent. The
+    Chief respects them.
+  - **Claimed by**: which running agent works on a task. Its actions then go to that agent. Claim from the ··· menu any
+    time.
+  - **Edit** opens an agent that asks what to change and rewrites the task.
+  - **··· → Meta feedback**: a note about how the Chief works, to the Chief (it keeps lessons in its `CLAUDE.md`) or to
+    the chat that builds this setup.
+  - **Things**: a task can carry a suggestion for Things 3 (a to-do in a project, a new project in an area, or a project
+    link), only for things you really have to do yourself. Tick it to add it when you submit the task, **Edit** it with
+    a comment, or **Send now to the Chief**. Leaving it alone is fine.
+- **History**: a card per round, with what it checked and small cards for the tasks it created or changed. Rounds
+  without changes fold into one line.
+- **Rounds**: on its own every hour on workdays, 8 AM to 5 PM, while the agent is idle; **Refresh** runs one any time.
+
+**Set it up**
+1. Install the Herdr part: `./sync.sh install` (step 1 copies the mods, including `chief-of-staff` and `focus-inbox`).
+   Use the `inbox-threads` layout for the strip.
+2. Make the agent's folder from the template, without overwriting one you have:
+   ```sh
+   mkdir -p ~/chief-of-staff/projects
+   cp -n chief-of-staff/CLAUDE.md ~/chief-of-staff/CLAUDE.md
+   ```
+   Then edit `~/chief-of-staff/CLAUDE.md`: replace the example names (Acme, Sam, Alex) with your own projects and people,
+   and keep per-project contacts in `~/chief-of-staff/projects/<project>/people.md`.
+3. Give Claude Code the tools the Chief uses. Gmail, Google Calendar and Google Drive come from your Claude connectors
+   (claude.ai → Settings → Connectors); check them with `claude mcp list`. For Things 3 (3.26 or later), add Cultured
+   Code's own local server; don't use third-party Things servers that write to its database:
+   ```sh
+   claude mcp add --scope user things -- /Applications/Things3.app/Contents/MacOS/thingscli mcp
+   ```
+4. Start it: open the dashboard (click the Chief strip) and press **Start agent**. That runs
+   `hc run --bg --name chief-of-staff --cwd ~/chief-of-staff claude "…"`; the agent does a first round and writes
+   `~/chief-of-staff/state.json`. It shows under Running in the sidebar; **Chat** in the dashboard opens it.
+5. Optional: new agents for approved tasks start in `~/<root>/<project>` when such a folder exists. The roots are
+   `PROJECT_ROOTS` at the top of `herdr-app/mods/chief-of-staff/main.js`.
+
+After you change the Chief's `CLAUDE.md` or add an MCP server, restart the agent (`hc kill chief-of-staff`, then Start
+agent) so it picks them up.
+
