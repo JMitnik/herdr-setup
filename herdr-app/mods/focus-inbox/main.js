@@ -16,7 +16,10 @@ import { densitySwitch, isCompact, setDensity } from "./density.js";
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, spaces, focused, run, theme, shared, setShared, setAgentOrder, props, nextCommand, settings, layout, window } from "herdr";
-import { modStatus, programOf } from "./name.js";
+import { modStatus, programOf, namer } from "./name.js";
+import { threadIndex, threadBlock } from "./threads.js";
+import { openWorkerPeek, initWorkerPanel, workerPanelView } from "./worker-peek.js";
+import { initRenameWorker, renameWorkerView } from "./rename-worker.js";
 import { descendants, ownStatus, stillSettled } from "./tree.js";
 import { inboxFacts } from "./facts.js";
 import { RanchInfo } from "./ranch-info.js";
@@ -65,6 +68,8 @@ export default class Inbox extends View {
     if (props()?.editTags) return initTags(this, cx);
     if (props()?.editProject) return initProject(this, cx);
     if (props()?.handoff) return initHandoff(this, cx);
+    if (props()?.workerPanel) return initWorkerPanel(this, cx);
+    if (props()?.renameWorker) return initRenameWorker(this, cx);
     stopsInit(this, cx);
     this.worktrees = inboxWorktrees();
     this.ranch = new RanchInfo();
@@ -156,6 +161,8 @@ export default class Inbox extends View {
         else if (command === "fork" || command.startsWith("fork:")) forkChat(command.slice("fork:".length) || null);
         else if (command === "new-chat" || command.startsWith("new-chat:")) newChatHere(command.slice("new-chat:".length) || null);
         else if (command === "handoff") openHandoff();
+        // `focus-inbox.peek-worker:<address>`: a worker in the peek dialog with its status sidebar (worker-peek.js).
+        else if (command.startsWith("peek-worker:")) openWorkerPeek(command.slice("peek-worker:".length));
         // `focus-inbox.project:<n>` (ctrl+1..5): 1 is every chat, 2.. the open projects in the footer's order.
         else if (command.startsWith("project:")) {
           const n = Number(command.slice("project:".length)), list = shared("ranch.projects") ?? [];
@@ -399,12 +406,18 @@ export default class Inbox extends View {
     const runs = agents(), all = terminals(), ps = panes(), sp = spaces(), f = focused();
     // `pane:<id>` is a mod card's address, in t3-inbox.rows too. Docked alone, keep the original one-card-per-agentless-tab rule.
     // Home's mod is no one's work, whatever it reports (docs/adr/0005).
-    const every = [...runs, ...sp.filter((s) => s.id !== shared(KEY.home)).flatMap((s) => s.tabs.flatMap((c) => {
+    let every = [...runs, ...sp.filter((s) => s.id !== shared(KEY.home)).flatMap((s) => s.tabs.flatMap((c) => {
       const cards = ps.filter(x => x.tab === c.id && x.mod && programOf(x)?.inbox);
       return (props()?.home ? cards : runs.some(a => a.tab === c.id) ? [] : cards.slice(0, 1)).map(p => ({ ...p,
         address: `pane:${p.pane}`, status: modStatus(p) ?? "idle", focused: p.pane === f?.pane,
         space: s.id, space_name: s.name, program: { name: p.title, ...programOf(p) } }));
     }))];
+    // Threads layout: workers ride under their lead's card (threads.js), so they get no card of their own.
+    if (props()?.threads) {
+      const ix = threadIndex(all), listed = new Set(every.map((a) => a.address));
+      this.threadState = { ix, named: new Map(every.map((a) => [a.address, a])) };
+      every = every.filter((a) => a.mod || !ix.under(a.address, listed));
+    } else this.threadState = null;
     const inView = inboxInView(every, all, f);
     // As T3's route reveal: an agent brought into view from elsewhere (a key, the picker, its pane) that the space
     // filter hides widens the filter to every space, kept. Not on the first draw, and a filter you pick isn't undone.
@@ -469,7 +482,7 @@ export default class Inbox extends View {
     // from `every`). Shown as dots in the sidebar footer (t3-chrome), at most 4, in the order first seen; picking one there
     // (shared ranch.project.active) narrows this list to its chats. A project that closes drops the filter.
     const projectOf = (a) => String(term.get(a.address)?.labels?.["ranch.project"] ?? "").trim();
-    const openChats = every.filter((a) => projectOf(a) && !settledAt(a));
+    const openChats = every.filter((a) => projectOf(a) && !settledAt(a) && !hidden(a)); // snoozed-only projects hide
     const seen = JSON.parse(localStorage.getItem("projects.order") ?? "[]");
     const names = [...new Set(openChats.map(projectOf))];
     const order = [...seen.filter((n) => names.includes(n)), ...names.filter((n) => !seen.includes(n))];
@@ -500,7 +513,7 @@ export default class Inbox extends View {
     const sections = inboxSections(every.filter(include).map((a) => ({ a, address: a.address, settledAt: settledAt(a), hidden: hidden(a),
       working: working(a), viewing: viewing(a), since: since(a), begun: begun(a), napUntil: napUntil(a), blocked: state(a) === "blocked",
       outcome: term.get(a.address)?.labels?.["ranch.outcome"] ?? null })),
-      { scope, pins, workOpen: this.compact || this.workOpen, napOpen: this.napOpen, stuckOpen: this.compact || this.stuckOpen, open: this.open, limit: this.limit });
+      { scope, pins, workOpen: this.workOpen, napOpen: this.napOpen, stuckOpen: this.compact || this.stuckOpen, open: this.open, limit: this.limit });
     const { pinned, out, work, stuck, nap, put, busyRows, stuckRows, napRows, rows, next } = sections;
     // A menu whose card went (snoozed, gone) or now needs the person closes, as T3's.
     if (this.napMenu && this.napMenu !== "blocked-shelf" && ![...pinned, ...out, ...busyRows, ...stuckRows].some((a) => a.address === this.napMenu && state(a) !== "blocked")) this.napMenu = null;
@@ -535,6 +548,8 @@ export default class Inbox extends View {
     if (props()?.editTags) return tagsView(this, theme());
     if (props()?.editProject) return projectView(this, theme());
     if (props()?.handoff) return handoffView(this, theme());
+    if (props()?.workerPanel) return workerPanelView(this);
+    if (props()?.renameWorker) return renameWorkerView(this, theme());
     const t = {...theme(), queue:theme().queue || theme().chrome}, zoom = Number(settings()?.zoom) || 1;
     const model = this.compute(cx, false), { pinned, out, busyRows, stuckRows, napRows, inView, work, stuck, nap, put } = model;
     const tree = v_flex().id("t3-inbox-root").relative().size_full().min_h(0).bg(t.queue).text_size(14)
@@ -560,6 +575,13 @@ export default class Inbox extends View {
       this.publishRows(cards, [...napRows, ...drag.rows], inView, ordered);
       drawn = new Set([...cards, ...napRows, ...drag.rows].map((a) => a.address));
       const rows = inboxRowView(this, t, model, actions, drag);
+      if (this.threadState) {
+        const { ix, named } = this.threadState, base = rows.card, title = namer(), now = Date.now();
+        rows.card = (a, ghost) => {
+          const el = base(a, ghost), tree = ghost || a.mod ? [] : ix.tree(a.address);
+          return tree.length ? v_flex().flex_none().child(el).child(threadBlock(this, t, a, tree, named, title, now)) : el;
+        };
+      }
       const { top, list } = inboxList(this, t, model, drag, rows, cx);
       drag.root(tree).child(top).child(list);
       const ghost = drag.ghost(rows);

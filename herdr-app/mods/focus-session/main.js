@@ -9,6 +9,7 @@ import { readerSpec, findPage } from "./lib/reader-model.js";
 import { v_flex, h_flex } from "gpui-base";
 import {
   exec,
+  pickFiles,
   home,
   readTextFile,
   watchFolder,
@@ -1116,6 +1117,24 @@ export default class RanchSession extends View {
         ...wf.all.map((m) => pick(m.dir, name(m), !none && m.dir === wf.dir, wide ? decided(m) : "", { map: m.dir, off: false },
           act(`archive-${m.dir}`, "Archive", () => this.wfArchive(m.dir, true)))),
         pick("off", "None", none, "", { off: true }),
+        h_flex().id("wf-pick-file").gap(7).items_center().h(26).px(6).rounded(5).cursor_pointer().hover((h) => h.bg(t.hover))
+          .on_click((_e, cx2) => {
+            const tab = s.tab?.id;
+            cx2.spawn(async (cx3) => {
+              const got = await pickFiles({ prompt: "Use this map" }).catch(() => null);
+              const file = got?.[0];
+              if (!file) return;
+              // A file in a wayfinder folder (map.md, a ticket): that folder; anything else: its own folder.
+              const i = file.lastIndexOf("/wayfinder/");
+              const dir = i >= 0 ? file.slice(0, i + "/wayfinder".length) : file.slice(0, file.lastIndexOf("/"));
+              this.wfSetPref(tab, { map: dir, off: false });
+              this.foldState.delete("wf-picker-" + tab);
+              this.wf.at = 0;
+              cx3.notify();
+            });
+          })
+          .child(div().flex_none().size(6))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child("Pick a map.md…")),
         ...(wf.archived.length ? [
           h_flex().id("wf-shelf").gap(6).items_center().h(24).px(6).mt(2).rounded(5).cursor_pointer().hover((h) => h.bg(t.hover))
             .on_click((_e, cx2) => { this.wfShelfOpen = !shelf; cx2.notify(); })
@@ -1923,17 +1942,32 @@ export default class RanchSession extends View {
   wfEnsure(s, cx) {
     if (s.machine != null || !s.cwd) return null;
     const w = this.wf;
-    if (w.cwd !== s.cwd) { w.cwd = s.cwd; w.at = 0; w.data = []; }
+    // A map picked by hand (Choose map > Pick a map.md) may live outside the folder's own scan: scan it too.
+    const pref0 = this.wfPref(s.tab?.id), extra = pref0.map && !pref0.off ? pref0.map : null;
+    const key = s.cwd + "|" + (extra ?? "");
+    if (w.key !== key) { w.key = key; w.cwd = s.cwd; w.at = 0; w.data = []; }
+    // A scan whose promise never settles (a reload strands it) would block every later one: give up on it after 20s.
+    if (w.busy && Date.now() - (w.started ?? 0) > 20000) w.busy = false;
     if (this.vis.shown && !w.busy && Date.now() - w.at > 8000) {
       w.busy = true;
-      const cwd = w.cwd;
+      w.started = Date.now();
+      const cwd = w.cwd, k = key;
       exec("sh", ["-c", WAYFINDER_SCRIPT], { cwd, timeout: 8000 })
-        .then((r) => { if (w.cwd === cwd) w.data = r.code === 0 ? parseOutput(r.stdout) : []; })
-        .catch(() => { if (w.cwd === cwd) w.data = []; })
+        .then(async (r) => {
+          let maps = r.code === 0 ? parseOutput(r.stdout) : [];
+          if (extra && !maps.some((m) => m.dir === extra)) {
+            const r2 = await exec("sh", ["-c", WAYFINDER_SCRIPT], { cwd: extra.replace(/\/wayfinder$/, ""), timeout: 8000 }).catch(() => null);
+            const more = r2?.code === 0 ? parseOutput(r2.stdout).filter((m) => m.dir === extra) : [];
+            maps = [...maps, ...more];
+          }
+          if (w.key === k) w.data = maps;
+        })
+        .catch(() => { if (w.key === k) w.data = []; })
         .finally(() => { w.at = Date.now(); w.busy = false; cx.notify(); });
     }
-    const found = (w.data ?? []).filter((m) => m.tickets.length);
-    if (!found.length) return null;
+    const found = (w.data ?? []).filter((m) => m.tickets.length || m.dir === extra);
+    // No map near this folder: still show the card, so one can be picked.
+    if (!found.length) return w.at ? { none: true, all: [], archived: [] } : null;
     // Archived maps stay out of the picker and are never chosen; Details lists them to restore.
     const gone = new Set(this.wfArchived()), all = found.filter((m) => !gone.has(m.dir)), archived = found.filter((m) => gone.has(m.dir));
     const pref = this.wfPref(s.tab?.id);

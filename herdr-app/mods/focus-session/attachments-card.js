@@ -77,6 +77,13 @@ function paste(view, s, items, opts, cx) {
   });
 }
 
+// A click copies: a link's URL, a file's path. A toast says so.
+function copy(it, cx) {
+  const text = it.kind === "link" ? it.url : it.path;
+  cx.write_to_clipboard(text);
+  notify({ title: it.kind === "link" ? "Link copied" : "Path copied", body: it.name, level: "info" });
+}
+
 export function attachmentsCard(view, t, s, cx) {
   attachEnsure(view, cx);
   const a = view.att;
@@ -149,12 +156,13 @@ export function attachmentsCard(view, t, s, cx) {
     const from = it.inherited ? ` · from ${it.folder.split("/").pop()}` : "";
     const id = `att-${it.id}`;
     return h_flex().id(id).min_w(0).gap(8).items_center().px(6).py(5).rounded(6).cursor_pointer().hover((h) => h.bg(t.hover))
-      .role("button").accessibility_label(`Paste ${it.name} into the chat`)
-      .on_click((_e, cx) => { paste(view, s, [it], {}, cx); })
+      .role("button").accessibility_label(`Copy ${it.kind === "link" ? "the link" : "the path"} of ${it.name}`)
+      .on_click((_e, cx) => { copy(it, cx); })
       .child(icon(glyph, 16, saved ? t.foreground : t.muted))
       .child(v_flex().flex_1().min_w(0)
         .child(div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(it.name))
         .child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(where + from)))
+      .child(tiny(`${id}-in`, "insert", `Insert ${it.name} into the chat`, (cx) => paste(view, s, [it], {}, cx)))
       .when(it.kind === "file" && !IMAGE.test(it.path), (el) => el.child(tiny(`${id}-at`, "at", `Paste ${it.name} as a file mention`, (cx) => paste(view, s, [it], { mention: true }, cx))))
       .when(Boolean(chat), (el) => el.child(tiny(`${id}-pin`, saved ? "push-pin" : "push-pin-slash",
         saved ? "Keep for this chat only" : "Save for this folder", (cx) => change(view, (st) => toggleSaved(st, it, chat, cwd), cx), saved)))
@@ -167,7 +175,7 @@ export function attachmentsCard(view, t, s, cx) {
     .children(list.map(row));
   const body = v_flex().gap(4);
   if (!items.length) body.child(div().px(6).text_size(12).text_color(t.dim).line_height("18px")
-    .child("Attach a SOW, notes or a Google Doc link. A click puts it in the message box; pin it to keep it for every chat in this folder. You can also drop files here."));
+    .child("Attach a SOW, notes or a Google Doc link. A click copies it; Insert puts it in the chat's message box. Pin it to keep it for every chat in this folder. You can also drop files here."));
   if (mine.length) body.child(group("This chat", mine));
   if (kept.length) body.child(group(`Saved for ${String(cwd ?? "").split("/").pop() || "this folder"}`, kept));
   if (a.form) {
@@ -193,6 +201,6 @@ export function attachmentsCard(view, t, s, cx) {
     .child(button("att-add-file", "File", "plus", addFiles, "Attach files"))
     .child(button("att-add-link", "Link", "link", addLink, "Attach a link"))
     .child(div().flex_1())
-    .when(items.length > 1, (el) => el.child(button("att-paste-all", a.pasting ? "Pasting…" : "Paste all", "paperclip", (cx) => paste(view, s, items, {}, cx), "Paste every attachment into the chat"))));
+    .when(items.length > 1, (el) => el.child(button("att-paste-all", a.pasting ? "Inserting…" : "Insert all", "insert", (cx) => paste(view, s, items, {}, cx), "Insert every attachment into the chat"))));
   return card.child(body);
 }

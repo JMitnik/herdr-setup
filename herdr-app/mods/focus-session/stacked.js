@@ -132,7 +132,7 @@ export function wayfinder(view,t,s,d,off) {
   const mapColor = "#8664c6";
   if (!active) {
     const n = d.all.length;
-    const label = n ? "Choose map" : "Archived " + d.archived.length;
+    const label = n || !d.archived.length ? "Choose map" : "Archived " + d.archived.length;
     card.child(sectionHead(t,"wf-picker","Wayfinder","wayfinder",label,picking,choose,mapColor));
     if(picking)card.child(view.mapPicker(t,s,d,off));
     return card;

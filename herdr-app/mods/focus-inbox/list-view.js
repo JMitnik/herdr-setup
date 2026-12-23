@@ -104,8 +104,7 @@ export function inboxList(view, t, model, drag, draw, cx) {
     let b = 0;
     if (stuck.length && !compact) { shelf.push(["m:blocked", "marker", b]); b += SHELF + STACK; }
     for (const a of stuckRows) { shelf.push([a, "work", b]); b += heightOf("work", a.address); }
-    if (work.length && !compact) { shelf.push(["m:working", "marker", b]); b += SHELF + STACK; }
-    for (const a of busyRows) { shelf.push([a, "work", b]); b += heightOf("work", a.address); }
+    // Running sits outside the scrolling list (bottom of the sidebar), so it has no place here.
     const savedN = model.saved?.length ?? 0;
     if (savedN) { shelf.push(["m:saved", "marker", b]); b += SHELF + STACK; if (view.savedOpen) for (const x of model.saved) { shelf.push([`m:saved-${x.sid}`, "marker", b]); b += SLIM + STACK; } }
     if (nap.length && !docked) { shelf.push(["m:snoozed", "marker", b]); b += SHELF + STACK; for (const a of napRows) { shelf.push([a, "slim", b]); b += a.address === d?.from && dragging && plan ? 0 : SLIM + STACK; } }
@@ -222,7 +221,7 @@ export function inboxList(view, t, model, drag, draw, cx) {
   };
   // Compact keeps the original lane order and addresses, without category headings.
   if (compact) {
-    for (const a of [...stuckRows, ...busyRows])
+    for (const a of stuckRows)
       addShelf(fly(a.address, "work", card(a)), a.address, CARD_GAP);
   }
   if (!compact && stuck.length) {
@@ -249,14 +248,17 @@ export function inboxList(view, t, model, drag, draw, cx) {
     // Its cards share the box's place in the list, for scrolling one into view.
     for (const a of stuckRows) indices.set(a.address, index - 1);
   }
-  if (!compact && work.length) {
-    addShelf(fly("m:working", "marker", shelf("working-header", "Running", work.length, view.workOpen, () => {
+  // Running: fixed at the bottom of the sidebar, under the scrolling list and above Snoozed/Settled's border.
+  const runBox = work.length || busyRows.length ? v_flex().id("inbox-running").flex_none().min_w(0).px(8).pt(6).pb(6) : null;
+  if (runBox && work.length) {
+    runBox.child(shelf("working-header", "Running", work.length, view.workOpen, () => {
       view.workOpen = !view.workOpen;
       localStorage.setItem("working.open", String(view.workOpen));
-    }).on_mouse_move((_e, cx) => aim(null, cx))));
-    // The original Working group had 2px padding around its cards, with no padding when folded empty.
-    busyRows.forEach((a, i) => addShelf(fly(a.address, "work", card(a)), a.address,
-      i === 0 ? STACK + 2 : CARD_GAP, i === busyRows.length - 1 ? 2 : 0));
+    }).on_mouse_move((_e, cx) => aim(null, cx)));
+  }
+  if (runBox && busyRows.length) {
+    runBox.child(v_flex().id("inbox-running-list").min_h(0).max_h(Math.max(cardH, Math.floor((view.height ?? 640) * 0.35))).overflow_y_scroll()
+      .children(busyRows.map((a, i) => div().flex_none().px(2).mt(i === 0 ? STACK + 2 : CARD_GAP).child(card(a)))));
   }
   // Saved (Ranch): chats put away with their tab closed; a click reopens one in a new tab, x forgets it.
   const saved = model.saved ?? [];
@@ -331,7 +333,10 @@ export function inboxList(view, t, model, drag, draw, cx) {
   if (docked && settledIndices.has(model.inView))
     view.revealDrawn(model.inView,settledIndices,"",view.settledScroll);
   else view.revealDrawn(model.inView,indices);
-  if (!docked) return { top, list:body };
+  if (!docked && !runBox) return { top, list: body };
+  const column = v_flex().flex_1().min_h(0).child(body);
+  if (runBox) column.child(runBox);
+  if (!docked) return { top, list: column };
   if (settledIndex) dock.child(settledList);
-  return { top, list:v_flex().flex_1().min_h(0).child(body).child(dock) };
+  return { top, list:column.child(dock) };
 }

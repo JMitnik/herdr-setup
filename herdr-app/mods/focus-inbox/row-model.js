@@ -135,7 +135,7 @@ export function inboxSections(every, { scope, pins, workOpen, napOpen, stuckOpen
   const nap = list.filter((x) => x.hidden).sort((x, y) => x.napUntil - y.napUntil || byAddress(x, y));
   const put = rest.filter((x) => x.settledAt).sort((x, y) => y.settledAt[0] - x.settledAt[0] || byAddress(x, y));
   // Shelves fold by default on this screen; the one in view stays out even folded or past the page, so it's never lost.
-  const busyRows = workOpen ? work : work.filter((x) => x.viewing);
+  const busyRows = workOpen ? work : []; // Running sits fixed at the bottom: folded hides all, the one in view too
   const napRows = napOpen ? nap : nap.filter((x) => x.viewing);
   const stuckRows = stuckOpen ? stuck : stuck.filter((x) => x.viewing);
   const page = open ? put.slice(0, limit) : [];
