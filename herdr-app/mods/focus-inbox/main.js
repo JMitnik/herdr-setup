@@ -29,12 +29,14 @@ import { inboxWorktrees } from "./worktree.js";
 import { stopsInit, stopsEnd, focusRoot, enter, stop } from "./focus.js";
 import { FIRST, trackInboxRows, inboxInView, inboxFields, inboxSections } from "./row-model.js";
 import { DAY, initCustom, customView } from "./snooze.js";
+import { projectRail } from "./project-rail.js";
 import { SEARCH_KEYS, inboxMatches, inboxSearchResults, pickInboxSpace } from "./filter.js";
 import { step } from "./list.js";
 import { inboxActions } from "./actions.js";
 import { savedList, reopenChat } from "./saved.js";
 import { initTags, tagsView } from "./tags-dialog.js";
 import { initProject, projectView } from "./project-dialog.js";
+import { initManage, manageView } from "./project-manage.js";
 import { loadStyles } from "./project-style.js";
 import { confirmClear } from "./clear-settled.js";
 import { inboxDrag } from "./drag.js";
@@ -69,6 +71,7 @@ export default class Inbox extends View {
     if (props()?.customSnooze) return initCustom(this, cx);
     if (props()?.editTags) return initTags(this, cx);
     if (props()?.editProject) return initProject(this, cx);
+    if (props()?.manageProject) return initManage(this, cx);
     if (props()?.handoff) return initHandoff(this, cx);
     if (props()?.workerPanel) return initWorkerPanel(this, cx);
     if (props()?.renameWorker) return initRenameWorker(this, cx);
@@ -169,7 +172,7 @@ export default class Inbox extends View {
         else if (command === "chief-of-staff") openChief();
         // `focus-inbox.project:<n>` (ctrl+1..5): 1 is every chat, 2.. the open projects in the footer's order.
         else if (command.startsWith("project:")) {
-          const n = Number(command.slice("project:".length)), list = shared("ranch.projects") ?? [];
+          const n = Number(command.slice("project:".length)), list = (props()?.projects ? this.railProjects : shared("ranch.projects")) ?? [];
           const name = n <= 1 ? null : list[n - 2]?.name;
           if (n <= 1 || name) { setShared("ranch.project.active", name ?? null); this.limit = FIRST; cx.notify(); }
         }
@@ -504,8 +507,26 @@ export default class Inbox extends View {
     });
     const said = JSON.stringify(projects);
     if (said !== this.projectsSaid) { this.projectsSaid = said; setShared("ranch.projects", projects); }
+    // Projects layout (project-rail.js): every project a chat is labelled with, settled ones too, in the order first
+    // seen, each with whether a chat in it waits on the person. The rail picks ranch.project.active from these.
+    if (props()?.projects) {
+      this.lens = 0;
+      const known = JSON.parse(localStorage.getItem("rail.order") ?? "[]");
+      // Chats' projects, then the Chief of Staff's open tasks' (shared cos.projects, renamed ones by their new name),
+      // one tile per name either way; archived names left out (project-manage.js).
+      const aliases = shared("ranch.project.aliases") ?? {}, archived = shared("ranch.project.archived") ?? [];
+      const labelled = [...new Set([...every.map(projectOf), ...(shared("cos.projects") ?? []).map((n) => aliases[n] ?? n)]
+        .filter((n) => n && !archived.includes(n)))];
+      const order = [...known.filter((n) => labelled.includes(n)), ...labelled.filter((n) => !known.includes(n))];
+      if (JSON.stringify(order) !== JSON.stringify(known)) localStorage.setItem("rail.order", JSON.stringify(order));
+      if (JSON.stringify(shared("ranch.rail.names") ?? []) !== JSON.stringify(order)) setShared("ranch.rail.names", order);
+      const outcome = (a) => term.get(a.address)?.labels?.["ranch.outcome"];
+      this.railProjects = order.map((name) => ({ name, needs: every.some((a) => projectOf(a) === name && !settledAt(a) && !hidden(a)
+        && (outcome(a) === "input" || state(a) === "blocked")) }));
+    }
+    const pickable = props()?.projects ? this.railProjects : projects;
     let active = shared("ranch.project.active") ?? null;
-    if (active && !projects.some((p) => p.name === active)) { active = null; setShared("ranch.project.active", null); }
+    if (active && !pickable.some((p) => p.name === active)) { active = null; setShared("ranch.project.active", null); }
     const include = (a) => {
       if (active && projectOf(a) !== active) return false;
       const outcome = term.get(a.address)?.labels?.["ranch.outcome"];
@@ -554,6 +575,7 @@ export default class Inbox extends View {
     if (props()?.customSnooze) return customView(this);
     if (props()?.editTags) return tagsView(this, theme());
     if (props()?.editProject) return projectView(this, theme());
+    if (props()?.manageProject) return manageView(this, theme());
     if (props()?.handoff) return handoffView(this, theme());
     if (props()?.workerPanel) return workerPanelView(this);
     if (props()?.renameWorker) return renameWorkerView(this, theme());
@@ -604,13 +626,13 @@ export default class Inbox extends View {
       if (this.details === gone) this.details = null;
       if (this.detailsOut === gone) this.detailsOut = null;
     }
-    const rail = v_flex().w(76).border_r(1).border_color(t.border).h_full().flex_none().items_center().pt(22).gap(6).bg(t.chrome);
+    const rail = props()?.projects ? projectRail(this, t) : v_flex().w(76).border_r(1).border_color(t.border).h_full().flex_none().items_center().pt(22).gap(6).bg(t.chrome);
     const filters = [
       ["Inbox","inbox","#2297ed"], ["Needs you","hand","#d28b19"],
       ["Blocked","pause","#de5065"], ["Running","running","#497ae1"],
       ["Settled","circle-check","#28a376"]
     ];
-    filters.forEach(([label, icon, color], i) => {
+    if (!props()?.projects) filters.forEach(([label, icon, color], i) => {
       const id = "lens-"+i;
       rail.child(tip(this,t,id,label,stop(this,t,id,h_flex().id(id).w(50).h(38).rounded(8).items_center().justify_center()
         .role("button").accessibility_label(label).cursor_pointer()
@@ -627,7 +649,7 @@ export default class Inbox extends View {
     const body = v_flex().flex_1().min_w(0).h_full().bg(t.queue)
       .child(h_flex().pl(20).pr(16).pt(6).pb(this.searchOpen ? 16 : 4).items_center().justify_between().gap(8).flex_none()
         .child(h_flex().flex_1().min_w(0).items_center().gap(9)
-          .child(div().min_w(0).truncate().text_size(25).font_family("Helvetica Neue").font_weight(700).text_color(t.foreground).child(filters[this.lens || 0][0]))
+          .child(div().min_w(0).truncate().text_size(25).font_family("Helvetica Neue").font_weight(700).text_color(t.foreground).child(props()?.projects ? (shared("ranch.project.active") ?? "Inbox") : filters[this.lens || 0][0]))
           .child(div().flex_none().text_size(14).text_color(t.muted).child(String(this.lens === 4 ? put.length : ordered.length - nap.length - put.length))))
         .child(densitySwitch(this, t)))
       .when(Boolean(props()?.threads) && !this.searchOpen, (el) => el.child(chiefStrip(this, t)))

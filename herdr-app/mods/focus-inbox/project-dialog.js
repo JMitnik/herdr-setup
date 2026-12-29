@@ -3,7 +3,7 @@
 // that terminal, which keeps it with the chat's session and mirrors it to the ranch.project label the sidebar groups by.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, notify, props, terminals, shared, closeOverlay } from "herdr";
+import { exec, notify, props, terminals, shared, setShared, closeOverlay } from "herdr";
 import { COLORS, FAVORITES, ICON_DIR, rawStyles, isDark } from "./project-style.js";
 import { PHOSPHOR } from "./phosphor-index.js";
 
@@ -50,7 +50,9 @@ function known() {
   const open = (shared("ranch.projects") ?? []).map((p) => p.name);
   let seen = [];
   try { seen = JSON.parse(localStorage.getItem("projects.order") ?? "[]"); } catch {}
-  return [...new Set([...open, ...seen.reverse()])].filter(Boolean).slice(0, 8);
+  // Projects layout: every project in the rail, in its order, so each tile there is a pick here too.
+  const rail = shared("ranch.rail.names") ?? [];
+  return [...new Set([...rail, ...open, ...seen.reverse()])].filter(Boolean).slice(0, Math.max(8, rail.length));
 }
 
 // `styled`: send the pickers' icon and color; a known project picked from the chips keeps its own.
@@ -68,6 +70,7 @@ function saveProject(view, name, cx, styled = true) {
       cx.notify();
       return;
     }
+    if (value) setShared("ranch.project.archived", (shared("ranch.project.archived") ?? []).filter((n) => n !== value));
     closeOverlay(props().overlay);
   });
 }

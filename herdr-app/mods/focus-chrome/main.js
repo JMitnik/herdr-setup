@@ -119,11 +119,12 @@ export default class WorkspaceChrome extends View {
         .on_click((_e, cx) => { this.hot = null; action(); cx.notify(); }), radiusOf("default")), { action: key });
       // T3's footer: 8 in and 4 above its row, whatever height the layout gives the block. Its two buttons a group's gap apart,
       // 8 to what follows (docs/internals/t3-tokens.md「规则」P3).
-      return focusRoot(this, div().size_full().relative().bg(inboxShown()?t.queue:t.chrome).pl(inboxShown()?84:8).pr(8).pt(4)
-        .when(inboxShown(),el=>el.border_r(1).border_color(t.border).child(div().absolute().left(0).top(0).bottom(0).w(76).bg(t.chrome).border_r(1).border_color(t.border)))
+      return focusRoot(this, div().size_full().relative().bg(inboxShown()?t.queue:t.chrome).pl(inboxShown()?(props()?.rail ?? 76)+8:8).pr(8).pt(4)
+        .when(inboxShown(),el=>el.border_r(1).border_color(t.border).child(div().absolute().left(0).top(0).bottom(0).w(props()?.rail ?? 76).bg(t.chrome).border_r(1).border_color(t.border)))
         .child(h_flex().h(32).gap(8).items_center()
         // Settings and Herdr T3 settings are left out: both are in the command palette (⌘⇧P).
-        .child(notice || this.projectDots(t))
+        // Projects layout: the rail picks projects, so no dots here.
+        .child(notice || (props()?.rail ? div() : this.projectDots(t)))
         .when(Boolean(ready), el => el.child(tip(this, t, "app-update", `Update ${ready} downloaded. Click to restart`, stop(this, t, "app-update", div().id("app-update").h(32).px(12).flex_none().flex().items_center()
           .rounded_full().bg(alpha(t.accent, "26")).text_size(12).text_color(t.accent).hover(s => s.bg(alpha(t.accent, "40"))).on_hover(glow(this, "app-update"))
           .role("button").accessibility_label(`Restart into Herdr ${ready}`)
@@ -175,8 +176,8 @@ export default class WorkspaceChrome extends View {
       || spaces().some((s) => s.active && s.id === shared(KEY.home));
     // What the name has past the left inset: less the 8 at the right, two 28px buttons, this button's 6 each side, the 20px logo and 8 gap.
     const named = !this.brandW || this.brandW - left - 8 - 56 - 12 - 20 - 8 >= (this.nameW || 0);
-    return focusRoot(this, h_flex().id("brand").size_full().relative().bg(inbox?t.queue:t.chrome).pl(inbox?Math.max(88,left):left).pr(8).items_center()
-      .when(inbox,el=>el.border_r(1).border_color(t.border).child(div().absolute().left(0).top(0).bottom(0).w(76).bg(t.chrome).border_r(1).border_color(t.border)))
+    return focusRoot(this, h_flex().id("brand").size_full().relative().bg(inbox?t.queue:t.chrome).pl(inbox?Math.max((props()?.rail ?? 76)+12,left):left).pr(8).items_center()
+      .when(inbox,el=>el.border_r(1).border_color(t.border).child(div().absolute().left(0).top(0).bottom(0).w(props()?.rail ?? 76).bg(t.chrome).border_r(1).border_color(t.border)))
       .on_size_change((size, cx) => { this.brandW = size.width / zoom; cx.notify(); })
       .child(stop(this, t, "home", h_flex().id("home").h(28).min_w(0).px(6).gap(8).items_center().rounded(8)
         .text_size(14).font_medium().text_color(on ? t.foreground : t.muted).on_hover(glow(this, "home"))

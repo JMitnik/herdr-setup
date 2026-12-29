@@ -14,6 +14,9 @@ export function openChief() {
 
 export function chiefStrip(view, t) {
   const sum = shared("chief-of-staff.summary") ?? {}, p = panes().find((x) => x.mod === "chief-of-staff");
+  // The picked project's count (project rail), read now so a switch shows at once; else the dashboard's own.
+  const pick = shared("ranch.project.active") ?? null;
+  const waiting = sum.tasksBy ? (pick ? sum.tasksBy[pick] ?? 0 : sum.tasksAll ?? 0) : sum.tasks ?? 0;
   const on = Boolean(p && focused()?.pane === p.pane);
   const count = (n, c) => div().flex_none().min_w(20).h(20).px(6).rounded(99).flex().items_center().justify_center()
     .text_size(11.5).font_weight(700).bg(c + "26").text_color(c).child(String(n));
@@ -31,5 +34,5 @@ export function chiefStrip(view, t) {
       .child(div().text_size(14).font_weight(700).text_color(t.foreground).child("Chief"))
       .child(div().text_size(12).text_color(t.muted).truncate().child(line)))
     .when((sum.updates ?? 0) > 0, (el) => el.child(count(sum.updates, warn)))
-    .when((sum.tasks ?? 0) > 0, (el) => el.child(count(sum.tasks, t.accent)));
+    .when(waiting > 0, (el) => el.child(count(waiting, t.accent)));
 }

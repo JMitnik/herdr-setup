@@ -36,6 +36,9 @@ Not included, because it only makes sense on one computer: Herdr's open spaces a
 - **Projects**: right-click a chat → Project… (or `ranch-tasks project <name>`). Open projects show as dots at the bottom
   of the sidebar next to the inbox (at most 4); pick one to see only its chats. A project closes once all its chats are
   settled, saved or exited.
+- **Layout `inbox-projects`**: `inbox-threads` with a Slack-style project rail on the left instead of the status icons:
+  All on top, then every project (chat labels and Chief tasks). A click or Ctrl+1…0 filters the inbox and the Chief's
+  tasks; drag to reorder; right-click for Project setup (rename, icon, color, merge, archive). ⌘` opens the Chief.
 - **⌘P switcher**: also lists saved chats, and shows blockers, next steps and tags.
 - **Panel tabs**: Last Run · Wayfinder · Tasks · Sub-agents.
 
@@ -114,7 +117,9 @@ itself: it proposes, drafts and checks; you decide.
 
 **Set it up**
 1. Install the Herdr part: `./sync.sh install` (step 1 copies the mods, including `chief-of-staff` and `focus-inbox`).
-   Use the `inbox-threads` layout for the strip.
+   Use the `inbox-threads` or `inbox-projects` layout for the strip. The dashboard's tasks follow Linear's issue view
+   (properties column, Activity, one prompt box); its Chat tab renders the Chief's conversation (Claude or Codex),
+   with Terminal for the raw TUI.
 2. Make the agent's folder from the template, without overwriting one you have:
    ```sh
    mkdir -p ~/chief-of-staff/projects
