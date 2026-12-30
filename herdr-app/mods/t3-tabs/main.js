@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
+import { agents } from "./agents-all.js";
 import { h_flex } from "gpui-base";
-import { spaces, panes, agents, terminals, run, openOverlay, focused, notify, theme, window, layout, settings, props, shared, setShared, nextCommand } from "herdr";
+import { spaces, panes, terminals, run, openOverlay, focused, notify, theme, window, layout, settings, props, shared, setShared, nextCommand } from "herdr";
 import { modStatus, namer, programOf } from "./name.js";
 import { notNews, ownStatus, stillSettled, subAgents, treeStatus } from "./tree.js";
 import { statusMark } from "./status-mark.js";
@@ -29,6 +30,13 @@ import { tab } from "./tab.js";
 const inboxShown = () => sidebarParts(layout()).stack?.active === "inbox";
 // The tab bar's row, as layouts/herdr-t3.json has it.
 const ROW_PX = 40;
+// The Chief of Staff draws its own header with its own tabs, so while it is alone in the tab in view the bar folds as at Home.
+const chiefShown = () => {
+  const tab = spaces().find(s => s.active)?.tabs.find(c => c.active)?.id, mine = panes().filter(p => p.tab === tab);
+  return mine.length === 1 && mine[0].mod === "chief-of-staff";
+};
+// Folded to the 8px gap: too low to draw in. fitRow is what folds it.
+const rowFolded = () => layoutNode(layout(), "tabs-row")?.size?.px < 28;
 // A Review bar with `toggle` in its props draws the panel's toggle as its last part, beside its counts: one control, not two.
 
 // What the hidden sidebar's toggle counts, as the selected sidebar shows it. In the Inbox an agent settled there isn't news
@@ -309,7 +317,7 @@ export default class Tabs extends View {
       size: "sm", wide: counts.length > 0, icon: "mods/t3-tabs/icons/panel-left.svg", label: summary ? `Show sidebar, ${summary}` : "Show sidebar", hot: this.hot === "sidebar-toggle" })
       .mr(8).on_hover(glow(this, "sidebar-toggle"))
       // It goes when the sidebar shows, before the pointer can report leaving it.
-      .on_mouse_down("left", stopPress).on_click(() => { this.hot = null; run("layout.toggle", { id: "sidebar" }); })
+      .on_mouse_down("left", stopPress).on_click(() => { this.hot = null; const was = layoutNode(layout(), "sidebar"); run("layout.toggle", { id: "sidebar" }); if (was?.hidden && (was.size?.px ?? 0) < 366) run("layout.resize", { id: "sidebar", px: 366 }); })
       .children(counts.map(([s, n]) => h_flex().id(`agents-${s}`).gap(4).items_center().child(statusMark(t, s, 14)).child(div().text_size(12).text_color(t.muted).child(String(n))))), radiusOf("sm")), { action: "layout.toggle:sidebar", below: true });
   }
 
@@ -332,7 +340,7 @@ export default class Tabs extends View {
     const child = atHome ? "home-main" : "main";
     if (work && (force || work.active !== child)) run("layout.select", { stack: "work-main", child });
     if (!row) return;
-    const px = atHome && !sidebarParts(root).rail?.hidden && !w?.buttons ? 8 : ROW_PX;
+    const px = (atHome || chiefShown()) && !sidebarParts(root).rail?.hidden && !w?.buttons ? 8 : ROW_PX;
     if (force || row.size?.px !== px) run("layout.resize", { id: "tabs-row", px });
   }
 
@@ -366,6 +374,7 @@ export default class Tabs extends View {
       this.fitRow(w, Boolean(space) && space === shared(KEY.home));
       return div();
     }
+    if (rowFolded()) return div().size_full().bg(t.chrome);
     const stopPress = (_e, cx) => cx.stop_propagation();
     // 28, as T3's titlebar controls; on the 40px bar, chrome's hover and on, as the brand bar's.
     const button = (id, icon, label, action, key, glyph = undefined) => tip(this, t, id, label, stop(this, t, id,

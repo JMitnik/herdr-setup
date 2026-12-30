@@ -38,7 +38,7 @@ func ownResponsibility() {
   let path = Bundle.main.executablePath ?? CommandLine.arguments[0]
   let argv: [UnsafeMutablePointer<CChar>?] = CommandLine.arguments.map { strdup($0) } + [nil]
   var pid: pid_t = 0
-  let rc = argv.withUnsafeBufferPointer { posix_spawn(&pid, path, nil, &attr, $0.baseAddress, _NSGetEnviron().pointee) }
+  let rc = argv.withUnsafeBufferPointer { posix_spawn(&pid, path, nil, &attr, $0.baseAddress, environ) }
   if rc != 0 { unsetenv("HERDR_AUDIO_OWN"); return } // runs here instead
   child = pid
   for s in [SIGTERM, SIGINT, SIGHUP] { signal(s) { sig in _ = kill(child, sig) } }

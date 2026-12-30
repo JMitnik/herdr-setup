@@ -18,11 +18,11 @@ const agentIcon = (view, t, s, size) => s.chosen?.app === "claude-code" ? icon("
   s.chosen && view.programIcon(s.chosen.program,size,t.foreground) || icon("terminal",size,t.muted);
 
 export function sectionHead(t, id, name, glyph, hint, open, onToggle, tint = t.muted) {
+  // Plain and quiet, as the run viewer's sidebar: the name small, its hint and a small chevron on the right.
   const title = h_flex().min_w(0).items_center().gap(8).rounded(5).py(2).hover(h => h.bg(t.hover))
-    .child(icon(glyph,16,tint))
-    .child(font(div().flex_1().min_w(0).truncate().text_size(14)).child(name))
-    .when(Boolean(hint), el => el.child(div().flex_none().text_size(12).text_color(t.muted).child(hint)))
-    .child(chevron(t,open));
+    .child(font(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted)).child(name))
+    .when(Boolean(hint), el => el.child(div().flex_none().text_size(12).text_color(t.dim).child(hint)))
+    .child(icon(open ? "chevron-down" : "chevron-right", 12, t.dim));
   return control(title, id, (open ? "Collapse " : "Expand ") + name, onToggle);
 }
 
@@ -38,14 +38,13 @@ export function header(view,t,s) {
 export function details(view,t,s) {
   const labels = view.labelsOf(s);
   const info = sessionInfo(labels,s.status);
-  const block = v_flex().flex_none().mx(20).pt(17).pb(14).gap(7)
-    .child(div().mb(5).child(view.cardTitle(t,"Details")));
+  const block = v_flex().flex_none().mx(20).pt(16).pb(12).gap(4)
+    .child(div().mb(6).child(view.cardTitle(t,"Details")));
   const row = (label, glyph, content, act) => {
     const field = h_flex().min_w(0).flex_1().items_center().min_h(24).gap(6).rounded(5);
     content(field);
     block.child(h_flex().min_w(0).gap(8).items_start().text_size(13)
-      .child(h_flex().w(80).h(24).flex_none().gap(6).text_color(t.muted).items_center()
-        .child(icon(glyph,14,t.muted)).child(label))
+      .child(h_flex().w(76).h(24).flex_none().text_color(t.muted).items_center().child(label))
       .child(act ? control(field.hover(h => h.bg(t.hover)), "det-" + glyph, "Edit " + label, act) : field));
   };
   row("Project","layers", el => {
@@ -55,18 +54,11 @@ export function details(view,t,s) {
     }
     el.child(div().min_w(0).truncate().text_color(info.project ? t.foreground : t.muted).child(info.project || "Set project…"));
   }, () => view.editProject(s));
-  row("Tags","tag", el => {
-    el.flex_wrap().gap(5);
-    if (!info.tags.length) el.child(div().text_color(t.muted).child("Add tags…"));
-    for (const tag of info.tags) el.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).px(7).py(2).rounded(5).bg(t.hover).child(tag));
-  }, () => openOverlay({mod:"focus-inbox",kind:"dialog",frame:"none",width:384,props:{editTags:s.chosen.address}}));
   if (s.cwd) row("Folder","folder",el => el.child(div().min_w(0).overflow_hidden().whitespace_nowrap().text_ellipsis_middle()
     .child(s.cwd.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~"))));
   const branch = s.branch || view.ctx.gitEntry()?.summary?.branch;
   if (branch) row("Branch","git-branch",el => el.child(div().min_w(0).overflow_hidden().whitespace_nowrap().text_ellipsis_middle()
     .font_family("Menlo").text_size(12).text_color(t.muted).child(branch)));
-  row("Agent","bot",el => el.child(agentIcon(view,t,s,15))
-    .child(div().min_w(0).truncate().child(s.chosen.program?.name || s.chosen.app || "Terminal")));
   return block;
 }
 

@@ -5,9 +5,9 @@
 //   time), Reject, Wake. The agent reads it on its next round and respects it (see ~/chief-of-staff/CLAUDE.md).
 // - Work, sent to the agent with hc send: approve, edit, refresh. The agent does it.
 // The Inbox draws the Chief as its own strip (focus-inbox/chief-strip.js) from shared "chief-of-staff.summary".
-import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { readTextFile, writeTextFile, home, exec, terminals, panes, theme, run, shared, setShared, notify, focused, layout, agents } from "herdr";
+import { View, div, image, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
+import { readTextFile, writeTextFile, home, exec, openOverlay, pickFiles, terminals, panes, theme, run, shared, setShared, notify, focused, layout, agents } from "herdr";
 import { namer } from "./name.js";
 
 // The project picked in the inbox's rail (layout inbox-projects), as shared "ranch.project.active": tasks whose project
@@ -26,8 +26,9 @@ function scoped(state) {
   const name = shared("ranch.project.active") ?? null;
   return !state || !name ? state : { ...state, tasks: (state.tasks ?? []).filter((x) => inProject(x, name)) };
 }
-import { tasksView, waitingTasks, snoozedNow } from "./tasks.js";
+import { tasksView, waitingTasks, snoozedNow, linkChips, statusRing } from "./tasks.js";
 import { presets } from "./snooze-presets.js";
+import { timelineView } from "./timeline.js";
 import { historyView } from "./history.js";
 
 const NAME = "chief-of-staff";
@@ -85,6 +86,16 @@ export const activeAt = (k) => (k && (seen[k.address]?.at || k.status_ms || k.cr
 const runningAgents = () => terminals().filter((k) => k.name !== NAME && k.state === "live" && (k.status != null || k.program?.agent));
 const findAgent = (ref) => terminals().find((k) => k.address === ref || k.name === ref);
 
+// Minutes until a check-in the person asked for in a task's box, or null: "check in in 20 minutes", "look again in
+// 2 hours", "remind me in 1h", "kijk over 10 minuten", "check back over een uur".
+function checkInMinutes(text) {
+  const m = String(text).toLowerCase().match(/\b(?:check(?:[- ]?(?:in|back|again))?|look(?: again)?|come back|ping(?: me)?|remind(?: me)?|follow[- ]?up|kijk|controleer|herinner)\b[^.?!]*?\b(?:in|over|after|na)\s+(\d+(?:[.,]\d+)?|an?|one|een|half an?|een half)\s*(m|mins?|minutes?|minuten|minuut|h|hrs?|hours?|uur|u)\b/);
+  if (!m) return null;
+  const n = /^(an?|one|een)$/.test(m[1]) ? 1 : /half/.test(m[1]) ? 0.5 : parseFloat(m[1].replace(",", "."));
+  const mins = /^(h|hrs?|hours?|uur|u)$/.test(m[2]) ? n * 60 : n;
+  return mins > 0 && mins <= 7 * 24 * 60 ? Math.round(mins) : null;
+}
+
 export default class ChiefOfStaff extends View {
   init(_props, cx) {
     this.state = null;
@@ -92,7 +103,7 @@ export default class ChiefOfStaff extends View {
     this.error = null;
     this.busy = null;
     this.open = {};
-    this.tab = ["tasks", "history"].includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : "overview";
+    this.tab = ["tasks", "history", "timeline"].includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : "overview";
     this.taskSel = null;
     this.showClosed = false;
     this.showSnoozed = false;
@@ -114,11 +125,31 @@ export default class ChiefOfStaff extends View {
     this.chatBox = TextareaState.new({ placeholder: "Message the Chief…" });
     this.chatBox.set_auto_grow(3, 12);
     this.chatBox.on("submit", (e, cx) => { if (!e?.shift) this.sendChat(cx); });
-    this.talkBox = TextareaState.new({ placeholder: "Ask, give an instruction, or say what should change…" });
-    this.talkBox.set_auto_grow(4, 16);
+    // Attachments for the next message: pasted (a copied image or files), dropped, or picked.
+    this.chatFiles = [];
+    this.chatBox.on("paste_other", (_e, cx) => cx.spawn(async (cx) => {
+      const r = await exec("osascript", ["-l", "JavaScript", `${home()}/.config/herdr-app/mods/chief-of-staff/clip.jxa`, `${home()}/.config/herdr-app/data/cos-chat/attach`]).catch(() => null);
+      await this.addChatFiles((r?.stdout ?? "").split("\n").filter(Boolean), cx);
+    }));
+    // No placeholder of its own: the task view draws one that names who the message goes to (tasks.js composer()).
+    this.talkBox = TextareaState.new({ placeholder: "" });
+    this.talkBox.on("change", (_e, cx) => {
+      const empty = !this.talkBox.value(); if (empty !== this.talkEmpty) { this.talkEmpty = empty; cx.notify(); }
+      // @ opens the task picker: the text from the last "@" (at the start or after a space) up to the cursor is the
+      // query, unless that "@" belongs to a task already picked (an inline token).
+      const v = this.talkBox.value(), r = this.talkBox.selected_range(), m = /(^|\s)@([^@\n]{0,40})$/.exec(v.slice(0, r.end));
+      const start = m ? r.end - m[2].length - 1 : -1;
+      const inToken = m && this.talkBox.tokens().some((s) => start >= s.range.start && start < s.range.end);
+      const next = m && !inToken ? { start, end: r.end, q: m[2].trim().toLowerCase() } : null;
+      if (JSON.stringify(next) !== JSON.stringify(this.mention)) { this.mention = next; this.mentionIdx = 0; cx.notify(); }
+    });
+    this.talkBox.set_auto_grow(1, 12);
     this.talkTo = {};  // task id → "chief" | "agent"
     this.talkBox.on("submit", (e, cx) => {
       if (e?.shift) return;
+      // Enter while the picker is open picks the highlighted task instead of sending.
+      const hits = this.mentionMatches();
+      if (this.mention && hits.length) { this.pickMention(hits[Math.min(this.mentionIdx ?? 0, hits.length - 1)], cx); return; }
       const task = (this.state?.tasks ?? []).find((x) => x.id === this.taskSel);
       if (task) this.talk(task, cx);
     });
@@ -129,15 +160,29 @@ export default class ChiefOfStaff extends View {
     });
     this.thingsInput = InputState.new({ placeholder: "e.g. put it under AI-gateways, deadline Friday, call it …" });
     this.thingsEdit = null; // task id whose Things Edit box is open (the method that sends is sendThingsEdit)
+    // A reply under a comment card (Activity): sent as a message in the task's thread, like the main box.
+    this.replyInput = InputState.new({ placeholder: "Leave a reply…" });
+    this.replyInput.on("submit", (_e, cx) => {
+      const task = (this.state?.tasks ?? []).find((x) => x.id === this.replyFor?.task), v = this.replyInput.value().trim();
+      if (task && v) { this.replyInput.set_value(""); this.replyFor = null; this.talk(task, cx, v); }
+    });
+    this.replyInput.on("blur", (_e, cx) => { if (!this.replyInput.value().trim()) { this.replyFor = null; cx.notify(); } });
+    // Renaming a task: its title turns into this field on a click; Enter or clicking away saves (saveTitle()).
+    this.titleInput = InputState.new({ placeholder: "Task title" });
+    this.titleInput.on("submit", (_e, cx) => this.saveTitle(cx));
+    this.titleInput.on("blur", (_e, cx) => this.saveTitle(cx));
     this.thingsInput.on("submit", (_e, cx) => { const task = (this.state?.tasks ?? []).find((x) => x.id === this.thingsEdit); if (task) this.sendThingsEdit(task, cx); });
     try { this.hidden = new Set(JSON.parse(localStorage.getItem("hidden") ?? "[]")); } catch { this.hidden = new Set(); }
     this.load(cx);
     noteActivity();
     cx.timer.every(3000, (cx) => { if (this.tab === "chat") this.loadChat(cx); const p = shared("ranch.project.active") ?? null; if (noteActivity() || p !== this.lastProj) { this.lastProj = p; cx.notify(); } this.load(cx); });
     cx.timer.every(250, () => this.panel());
+    // Drives the fade-in of new Activity items (tasks.js): redraws at ~60fps only while one is animating.
+    cx.timer.every(16, (cx) => { if (this.animUntil && Date.now() < this.animUntil) cx.notify(); });
     // Links from outside Herdr (the Raycast extension "Chief Tasks"): they write open.json {task, at} next to state.json
     // and show this tab. Each request is handled once, also when two copies of this view tick after a hot reload.
     cx.timer.every(1000, (cx) => this.openRequest(cx));
+    cx.timer.every(20 * 1000, (cx) => this.fireDueJobs(cx));
     // A snooze ends by itself: redraw each minute so woken items come back.
     cx.timer.every(60 * 1000, (cx) => {
       this.report();
@@ -267,6 +312,8 @@ export default class ChiefOfStaff extends View {
     const k = findAgent(ref);
     if (!k) return notify({ title: "That agent is gone", level: "warning" });
     if (panes().some((p) => p.terminal === k.address)) run("agent.focus", { terminal: k.address });
+    // Shown as a chat (its terminal parked behind a chat pane): go to that chat pane.
+    else if (k.labels?.["herdr.chat"] && panes().some((p) => p.pane === k.labels["herdr.chat"])) run("pane.focus", { pane: k.labels["herdr.chat"] });
     else run(`focus-inbox.peek-worker:${k.address}`);
   }
 
@@ -351,6 +398,14 @@ export default class ChiefOfStaff extends View {
 
   // Send now: the Things part goes to the Chief at once, without waiting for the task's submission; the task itself
   // stays as it is.
+  // No Things suggestion yet: ask the Chief for one (it writes task.things as "suggested"; nothing goes to Things yet).
+  thingsRequest(task, cx) {
+    const text = `[Things, suggest, task "${task.id}": ${task.title ?? ""}] Suggest where this task belongs in Things 3: write its "things" field in state.json (op, title, area, project, when, deadline, notes) with status "suggested". Don't add anything to Things yet, and don't act on the task itself.`;
+    this.patch("tasks", task.id, (it) => { it.things = { ...(it.things ?? {}), status: "editing" }; }, cx);
+    cx.spawn(async () => { if (await this.send(text)) notify({ title: "Asked the Chief for a Things suggestion", level: "info" }); });
+    cx.notify();
+  }
+
   thingsNow(task, cx) {
     const text = `[Things, send now, task "${task.id}": ${task.title ?? ""}] Only the Things part; don't act on the task itself.\n\n${this.thingsText(task, true)}`;
     this.patch("tasks", task.id, (it) => { if (it.things) { it.things.opt_in = true; it.things.status = "sending"; } }, cx);
@@ -395,23 +450,67 @@ export default class ChiefOfStaff extends View {
   }
 
   // A message about one task. It lands in the task's thread at once; the receiver answers in the same thread.
-  talk(task, cx) {
-    const note = this.talkBox.value().trim();
+  // The @ picker: tasks whose title holds every word typed after "@", open ones first, the current task left out.
+  mentionMatches() {
+    if (!this.mention) return [];
+    const words = this.mention.q.split(/\s+/).filter(Boolean), done = (x) => ["closed", "rejected", "done"].includes(x.status) ? 1 : 0;
+    return (this.state?.tasks ?? []).filter((x) => x.id !== this.taskSel && words.every((w) => String(x.title ?? "").toLowerCase().includes(w)))
+      .sort((a, b) => done(a) - done(b) || String(b.updated_at ?? b.created_at ?? "").localeCompare(String(a.updated_at ?? a.created_at ?? ""))).slice(0, 6);
+  }
+  pickMention(x, cx) {
+    const m = this.mention; if (!m || !x) return;
+    this.talkBox.replace_range_with_token({ start: m.start, end: m.end }, { id: x.id, text: `@${x.title}`, label: x.title });
+    this.talkBox.replace(" ");
+    this.mention = null; this.talkBox.focus(); cx.notify();
+  }
+  talk(task, cx, typed) {
+    const note = (typed ?? this.talkBox.value()).trim();
     if (!note) return;
+    // Tasks referenced with @ (inline tokens): the receiver gets their id, title and status to look them up.
+    const refs = typed == null ? [...new Map(this.talkBox.tokens().map((s) => [s.token.id, s.token])).keys()]
+      .map((id) => (this.state?.tasks ?? []).find((x) => x.id === id)).filter(Boolean) : [];
     const to = this.talkTarget(task), file = `${DIR()}/state.json`;
+    // "Check in in 20 minutes", "kijk over een uur": a one-off job on the task, fired by this dashboard when due.
+    const mins = checkInMinutes(note);
+    const job = mins ? { id: `job-${Date.now().toString(36)}`, at: new Date(Date.now() + mins * 60000).toISOString(), created_at: new Date().toISOString(),
+      what: note, status: "pending", to: to.kind === "agent" ? { kind: "agent", address: to.k?.address, name: to.name } : { kind: "chief", name: "Chief" } } : null;
+    if (job) this.patch("tasks", task.id, (it) => { (it.scheduled ||= []).push(job); }, cx);
     const text = `task-message ${task.id}\nFrom the person: ${note}\n\n` +
+      (refs.length ? `Tasks the person referenced with @ (in ${file}): ${JSON.stringify(refs.map((x) => ({ id: x.id, title: x.title, status: x.status })))}\n\n` : "") +
+      (job ? `A one-off check-in is already scheduled for ${new Date(job.at).toLocaleString()} (job ${job.id}): the dashboard sends you "scheduled-check ${task.id} ${job.id}" then. Don't wait or poll for it now; just acknowledge briefly.\n\n` : "") +
       `Answer in this task's thread: append { "at": <now ISO>, "from": "${to.kind === "agent" ? to.name : "Chief"}", "text": <your answer, a few lines> } to tasks[id=${task.id}].thread in ${file} (re-read it right before writing; change only that task; keep every other field; valid JSON). ` +
       `If the message asks for work, do it as far as it fits your role, and say so in the answer. Keep the answer short; you can also reply in your chat.` +
       (to.kind === "agent" ? `\n\nThe task: ${JSON.stringify({ title: task.title, why: task.why, owner: task.owner, project: task.project, source: task.source }).slice(0, 3000)}` : "");
     // Into the thread first, so the answer always lands after it; marked failed if the send doesn't go through.
     const at = new Date().toISOString();
     this.patch("tasks", task.id, (it) => { (it.thread ||= []).push({ at, from: "You", to: to.name, text: note }); }, cx);
-    this.talkBox.set_value("");
+    if (typed == null) { this.talkBox.set_value(""); this.mention = null; }
     cx.spawn(async (cx) => {
       if (!(await this.send(text, to.k))) this.patch("tasks", task.id, (it) => { const m = (it.thread ?? []).find((x) => x.at === at && x.from === "You"); if (m) m.failed = true; }, cx);
       cx.notify();
     });
   }
+
+  // Due check-ins: each pending job whose time has come goes to whoever it was asked of (the Chief, or the claiming
+  // agent), once. Not delivered (it isn't running): marked missed, with Retry in the task's Activity.
+  fireDueJobs(cx) {
+    const now = Date.now(), file = `${DIR()}/state.json`;
+    for (const task of this.state?.tasks ?? []) for (const job of task.scheduled ?? []) {
+      if (job.status !== "pending" || new Date(job.at).getTime() > now) continue;
+      this.patch("tasks", task.id, (it) => { const j = (it.scheduled ?? []).find((x) => x.id === job.id); if (j) { j.status = "running"; j.fired_at = new Date().toISOString(); } }, cx);
+      const k = job.to?.kind === "agent" && job.to.address ? findAgent(job.to.address) : undefined;
+      const text = `scheduled-check ${task.id} ${job.id}\nAt ${new Date(job.created_at).toLocaleString()} the person asked: "${job.what}"\n\n` +
+        `It's time now. Do what that check-in is for (check the task, its sources and the agent working on it as relevant). Then, in ${file} (re-read it right before writing; change only this task; valid JSON): ` +
+        `append { "at": <now ISO>, "from": "${job.to?.kind === "agent" ? job.to.name : "Chief"}", "text": <what you found, a few lines> } to tasks[id=${task.id}].thread, ` +
+        `and in tasks[id=${task.id}].scheduled[id=${job.id}] set "status": "done", "done_at": <now ISO>, "result": <one line>.` +
+        `\n\nThe task: ${JSON.stringify({ title: task.title, why: task.why, project: task.project, claimed_by: task.claimed_by }).slice(0, 2000)}`;
+      cx.spawn(async (cx) => {
+        if (!(await this.send(text, k))) this.patch("tasks", task.id, (it) => { const j = (it.scheduled ?? []).find((x) => x.id === job.id); if (j) { j.status = "missed"; j.result = `${job.to?.name ?? "The Chief"} wasn't running`; } }, cx);
+      });
+    }
+  }
+
+  setJob(task, id, change, cx) { this.patch("tasks", task.id, (it) => { const j = (it.scheduled ?? []).find((x) => x.id === id); if (j) change(j); }, cx); }
 
   // Refresh one task: the Chief re-checks its sources and asks the claiming agent where it stands, then updates the
   // task by its rules (notes, proposed_change), never silently. refresh_asked_at shows "Checking…" until refreshed_at.
@@ -446,7 +545,7 @@ export default class ChiefOfStaff extends View {
     const text = [`[Chief of Staff task "${task.id}": ${a.label ?? verb}] ${task.title ?? ""}`, what,
       ["approve-task", "done-task"].includes(verb) ? this.thingsText(task) : "",
       `The task: ${JSON.stringify({ title: task.title, why: task.why, owner: task.owner, project: task.project, mail: task.mail }).slice(0, 3000)}`].join("\n\n");
-    if (phase) this.patch("tasks", task.id, (it) => { it.phase = phase; delete it.snoozed_until; }, cx);
+    if (phase) this.patch("tasks", task.id, (it) => { it.phase = phase; if (phase === "checked") it.closed_at = new Date().toISOString(); delete it.snoozed_until; }, cx);
     if (a.do === "edit") this.openAgent(k.address);
     cx.spawn(async () => { if (await this.send(text, k)) notify({ title: `Sent to ${agentName(k)}: ${a.label ?? verb}`, level: "info" }); });
   }
@@ -497,13 +596,34 @@ export default class ChiefOfStaff extends View {
     this.chatBusy = false;
   }
 
+  // Files join the next message: images get a viewable copy and their size (chat-tail.py --view).
+  async addChatFiles(paths, cx) {
+    paths = paths.filter((p) => p && !this.chatFiles.some((f) => f.path === p));
+    if (!paths.length) return;
+    const r = await exec("python3", ["-I", `${home()}/.config/herdr-app/mods/chief-of-staff/chat-tail.py`, "--view", ...paths]).catch(() => null);
+    let views = {};
+    try { views = JSON.parse(r?.stdout || "{}"); } catch {}
+    this.chatFiles = [...this.chatFiles, ...paths.map((p) => views[p] ? { ...views[p], image: true } : { path: p, name: p.split("/").pop() })];
+    cx.notify();
+  }
+
+  // The image viewer (mods/chat-image) on these images, from the i-th.
+  openImages(images, i) {
+    const width = 1200, height = 800;
+    openOverlay({ mod: "chat-image", kind: "dialog", frame: "none", width, height, props: { images, index: i, width, height } });
+  }
+
   sendChat(cx) {
-    const text = this.chatBox.value().trim();
-    if (!text) return;
+    const words = this.chatBox.value().trim(), files = this.chatFiles;
+    if (!words && !files.length) return;
+    // Files go as paths, one per line: Claude Code and Codex read an image path as the image.
+    const text = [words, ...files.map((f) => f.path)].filter(Boolean).join("\n");
     cx.spawn(async (cx) => {
       if (await this.send(text)) {
         this.chatBox.set_value("");
-        this.chat = [...this.chat, { kind: "user", text, at: new Date().toISOString(), pending: true }];
+        this.chatFiles = [];
+        const images = files.filter((f) => f.image), other = files.filter((f) => !f.image).map((f) => ({ path: f.path, name: f.name }));
+        this.chat = [...this.chat, { kind: "user", text: words, at: new Date().toISOString(), pending: true, ...(images.length ? { images } : {}), ...(other.length ? { files: other } : {}) }];
         cx.timer.after(30, () => this.chatScroll.scroll_to_item(Math.max(0, this.chatLast ?? 0)));
         cx.notify();
       }
@@ -521,8 +641,10 @@ export default class ChiefOfStaff extends View {
       Grep: "⌕", Glob: "⌕", WebFetch: "⊕", WebSearch: "⊕", Task: "◆", Agent: "◆", TaskCreate: "☐", TaskUpdate: "☑", TodoWrite: "☑" };
     // Consecutive tool calls make one block.
     const blocks = [];
-    for (const [i, x] of this.chat.entries()) {
-      const last = blocks[blocks.length - 1];
+    // Pasted messages arrive wrapped in <pasted_content> tags: show only what's inside.
+    const unwrap = (x) => x.kind === "user" && x.text ? { ...x, text: x.text.replace(/<\/?pasted_content[^>]*>\n?/g, "").trim() } : x;
+    for (const [i, x0] of this.chat.entries()) {
+      const x = unwrap(x0), last = blocks[blocks.length - 1];
       if (x.kind === "tool" && last?.steps) last.steps.push(x); else blocks.push(x.kind === "tool" ? { steps: [x], key: `${x.at}-${i}` } : x);
     }
     const working = k?.status === "working";
@@ -548,12 +670,50 @@ export default class ChiefOfStaff extends View {
       if (b.steps) return steps(b, i === blocks.length - 1);
       if (b.kind === "user" && command(b.text))
         return h_flex().justify_center().text_size(11.5).text_color(t.dim).child(`Dashboard sent ${b.text.split("\n")[0].slice(0, 80)} · ${since(b.at)}`);
-      if (b.kind === "user")
-        return h_flex().justify_end().child(v_flex().max_w(620).gap(4).px(14).py(10).rounded(14).bg(t.chrome ?? t.hover)
-          .child(div().text_size(14).line_height("21px").text_color(t.foreground).child(b.text))
-          .child(div().text_size(11).text_color(t.dim).child(b.pending ? "Sending…" : since(b.at))));
-      return v_flex().gap(4).text_size(14).text_color(t.foreground)
-        .child(TextView.markdown(`chief-md-${i}-${b.at}`, b.text || " ").selectable(true));
+      if (b.kind === "user") {
+        const images = b.images ?? [], files = b.files ?? [], pasted = b.pasted ?? [];
+        const many = images.length > 1;
+        // Each image whole, its shape kept, at most 240×180 (160×120 when there are several).
+        const shot = (im, j) => {
+          const k = Math.min(1, (many ? 160 : 240) / im.w, (many ? 120 : 180) / im.h), w = Math.round(im.w * k), h = Math.round(im.h * k);
+          return div().id(`img-${i}-${j}`).relative().w(w).h(h).flex_none().rounded(10).overflow_hidden().bg(t.hover).cursor_pointer()
+            .on_click(() => this.openImages(images, j))
+            .child(image(im.rel).size_full())
+            .child(div().absolute().inset_0().rounded(10).border(1).border_color(t.foreground + "1a"));
+        };
+        // Pasted text: a card with its first line; a click shows it all.
+        const card = (x, j) => {
+          const key = `paste-${b.at}-${j}`, open = this.chatOpen.has(key);
+          return v_flex().id(key).gap(4).px(10).py(8).rounded(8).border(1).border_color(t.border).bg(t.background).cursor_pointer()
+            .on_click((_e, cx) => { if (open) this.chatOpen.delete(key); else this.chatOpen.add(key); cx.notify(); })
+            .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
+              .child(svg("mods/chief-of-staff/file.svg").size(12).flex_none())
+              .child(div().flex_1().child(`Pasted text · ${x.lines} ${x.lines === 1 ? "line" : "lines"}`))
+              .child(div().child(open ? "Hide" : "Show")))
+            .child(open
+              ? div().text_size(12.5).font_family("Menlo").line_height("18px").text_color(t.foreground).child(x.text)
+              : div().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(x.text.split("\n").find((l) => l.trim()) ?? ""));
+        };
+        // Files: a chip with the name; a click opens it.
+        const chip = (f, j) => h_flex().id(`file-${i}-${j}`).h(28).px(10).gap(6).items_center().rounded(7).border(1).border_color(t.border).bg(t.background)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => exec("open", [f.path]))
+          .child(svg("mods/chief-of-staff/file.svg").size(13).flex_none().text_color(t.dim))
+          .child(div().max_w(260).truncate().text_size(12.5).text_color(t.foreground).child(f.name));
+        const bubble = Boolean(b.text) || pasted.length > 0 || files.length > 0;
+        return v_flex().items_end().gap(6)
+          .when(images.length > 0, (el) => el.child(h_flex().justify_end().flex_wrap().gap(8).max_w(620).children(images.map(shot))))
+          // Not taken by the Chief yet (only sent): grayed out until its log has it.
+          .when(bubble, (el) => el.child(v_flex().max_w(620).gap(6).px(14).py(10).rounded(14).bg(t.chrome ?? t.hover).when(Boolean(b.pending), (el) => el.opacity(0.55))
+            .children(pasted.map(card))
+            .when(Boolean(b.text), (el) => el.child(div().text_size(14).line_height("21px").text_color(t.foreground).child(b.text)))
+            .when(files.length > 0, (el) => el.child(h_flex().flex_wrap().gap(6).children(files.map(chip))))))
+          .child(div().text_size(11).text_color(t.dim).child(b.pending ? "Sending…" : since(b.at)));
+      }
+      // Under a reply, its links as chips with their service's icon (Google Doc, Gmail thread), a click opens one.
+      const chips = linkChips(t, b.text, `chief-links-${i}`);
+      return v_flex().gap(6).text_size(14).text_color(t.foreground)
+        .child(TextView.markdown(`chief-md-${i}-${b.at}`, b.text || " ").selectable(true))
+        .when(Boolean(chips), (el) => el.child(chips));
     };
     const seg = (id, label, on, click) => div().id(id).px(10).h(24).flex().items_center().rounded(6).cursor_pointer().text_size(12).font_weight(600)
       .when(on, (el) => el.bg(t.background).text_color(t.foreground).shadow_sm()).when(!on, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
@@ -565,25 +725,61 @@ export default class ChiefOfStaff extends View {
       .child(h_flex().p(2).gap(2).rounded(8).bg(t.chrome ?? t.hover)
         .child(seg("chat-rendered", "Rendered", true, () => {}))
         .child(seg("chat-terminal", "Terminal", false, () => { if (k) run(`focus-inbox.peek-worker:${k.address}`); })));
-    const box = v_flex().mx(48).mb(16).mt(8).max_w(820).rounded(12).border(1).border_color(t.border).bg(t.background).px(14).pt(12).pb(10).gap(8)
+    // One centered column for messages and composer.
+    const column = (child) => h_flex().w_full().justify_center().child(div().flex_1().min_w(0).max_w(820).child(child));
+    // The next message's attachments: images as small squares (cropped to fill), other files as chips; × removes one.
+    const remove = (f) => (_e, cx) => { cx.stop_propagation(); this.chatFiles = this.chatFiles.filter((x) => x !== f); cx.notify(); };
+    const x = (id, f) => div().id(id).absolute().top(-6).right(-6).size(18).flex().items_center().justify_center().rounded(9).cursor_pointer()
+      .bg(t.background).border(1).border_color(t.border).text_color(t.muted).hover((s) => s.text_color(t.foreground))
+      .on_click(remove(f)).child(svg("mods/chief-of-staff/x.svg").size(10));
+    const pending = this.chatFiles.map((f, j) => {
+      if (f.image) {
+        const S = 56, k = S / Math.min(f.w, f.h), w = f.w * k, h = f.h * k, imgs = this.chatFiles.filter((y) => y.image);
+        return div().relative().flex_none()
+          .child(div().id(`att-${j}`).relative().size(S).rounded(8).overflow_hidden().bg(t.hover).cursor_pointer()
+            .on_click(() => this.openImages(imgs, imgs.indexOf(f)))
+            .child(image(f.rel).absolute().left((S - w) / 2).top((S - h) / 2).w(w).h(h))
+            .child(div().absolute().inset_0().rounded(8).border(1).border_color(t.foreground + "1a")))
+          .child(x(`att-x-${j}`, f));
+      }
+      return div().relative().flex_none()
+        .child(h_flex().h(32).px(10).gap(6).items_center().rounded(8).border(1).border_color(t.border).bg(t.chrome ?? t.hover)
+          .child(svg("mods/chief-of-staff/file.svg").size(13).flex_none().text_color(t.dim))
+          .child(div().max_w(220).truncate().text_size(12.5).text_color(t.foreground).child(f.name)))
+        .child(x(`att-x-${j}`, f));
+    });
+    const attach = div().id("chat-attach").size(28).flex().flex_none().items_center().justify_center().rounded(7).cursor_pointer()
+      .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => cx.spawn(async (cx) => { const list = await pickFiles({ multiple: true, prompt: "Attach" }).catch(() => null); if (list) await this.addChatFiles(list, cx); }))
+      .child(svg("mods/chief-of-staff/paperclip.svg").size(15));
+    const box = v_flex().id("chat-box").w_full().rounded(12).border(1).border_color(t.border).bg(t.background).px(14).pt(12).pb(10).gap(8)
+      .on_drop((e, cx) => cx.spawn(async (cx) => this.addChatFiles(e.paths ?? [], cx)))
+      .when(pending.length > 0, (el) => el.child(h_flex().flex_wrap().gap(10).pt(2).pb(2).children(pending)))
       .child(Textarea.new(this.chatBox).w_full().min_h(60).text_size(14).text_color(t.foreground))
       .child(h_flex().gap(8).items_center()
+        .child(attach)
         .child(div().flex_1())
-        .child(div().text_size(11.5).text_color(t.dim).child("Enter sends · Shift+Enter new line"))
+        .child(div().text_size(11.5).text_color(t.dim).child("Paste or drop images and files · Enter sends"))
         .child(this.button(t, "chat-send", "Send", true, (_e, cx) => this.sendChat(cx))));
-    const list = v_flex().id("chat-scroll").flex_1().min_h(0).w_full().overflow_y_scroll().track_scroll(this.chatScroll).px(48).pt(24).pb(16).gap(16)
-      .when(!k, (el) => el.child(div().text_color(t.muted).child("The Chief isn't running. Start it with the button at the top.")))
-      .when(Boolean(k) && blocks.length === 0, (el) => el.child(div().text_size(13).text_color(t.dim).child("Loading the conversation…")))
-      .children(blocks.map((b, i) => div().max_w(820).child(item(b, i))))
-      .when(working, (el) => el.child(div().text_size(12.5).text_color(t.working).child("The Chief is working…")));
+    const list = v_flex().id("chat-scroll").flex_1().min_h(0).w_full().overflow_y_scroll().track_scroll(this.chatScroll).px(32).pt(24).pb(16).gap(16)
+      .when(!k, (el) => el.child(column(div().text_color(t.muted).child("The Chief isn't running. Start it with the button at the top."))))
+      .when(Boolean(k) && blocks.length === 0, (el) => el.child(column(div().text_size(13).text_color(t.dim).child("Loading the conversation…"))))
+      .children(blocks.map((b, i) => column(item(b, i))))
+      .when(working, (el) => el.child(column(div().text_size(12.5).text_color(t.working).child("The Chief is working…"))));
     // The list's last child, for scrolling to the end (loadChat, sendChat).
     this.chatLast = (!k ? 1 : 0) + (Boolean(k) && blocks.length === 0 ? 1 : 0) + blocks.length + (working ? 1 : 0) - 1;
-    return v_flex().flex_1().min_w(0).h_full().child(bar).child(list).when(Boolean(k), (el) => el.child(box));
+    return v_flex().flex_1().min_w(0).h_full().child(bar).child(list).when(Boolean(k), (el) => el.child(div().px(32).pb(16).pt(8).child(column(box))));
   }
 
   async send(text, to = null) {
     const k = to ?? agent();
     if (!k) { notify({ title: "The Chief of Staff isn't running", body: "Start the agent first.", level: "warning" }); return false; }
+    // Only to a running Claude Code or Codex: with the agent gone, its terminal is a plain shell, and the words would run as commands.
+    const prog = k.program?.key, app = k.report?.app ?? k.status?.app;
+    if ((prog && !["claude", "codex"].includes(prog)) && !["claude-code", "codex"].includes(app)) {
+      notify({ title: `${k.name === NAME ? "The Chief" : agentName(k) ?? k.address} isn't running`, body: "Its terminal is a shell now; nothing was sent. Start the agent again first.", level: "warning" });
+      return false;
+    }
     const r = await exec("hc", ["send", k.address, text]);
     if (r.code !== 0) {
       const err = `${r.stderr ?? ""}${r.stdout ?? ""}`, who = k.name === NAME ? "The Chief" : agentName(k) ?? k.address;
@@ -608,6 +804,32 @@ export default class ChiefOfStaff extends View {
     });
   }
 
+  saveTitle(cx) {
+    const id = this.titleEdit;
+    if (!id) return;
+    this.titleEdit = null;
+    const task = (this.state?.tasks ?? []).find((x) => x.id === id), v = this.titleInput.value().trim();
+    if (task && v && v !== task.title) {
+      task.title = v; // shown at once; the file follows
+      this.patch("tasks", id, (it) => { it.title = v; }, cx);
+    }
+    cx.notify();
+  }
+
+  // End the running Chief, then start a fresh one (start() runs its first round).
+  restart(cx) {
+    const k = agent();
+    if (this.busy) return;
+    this.busy = "start";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      if (k) { await exec("hc", ["kill", k.address]); await cx.sleep(1500); }
+      this.busy = null;
+      this.start(cx);
+      notify({ title: "Restarting the Chief of Staff", level: "info" });
+    });
+  }
+
   round(cx, quiet = false) {
     localStorage.setItem("lastRound", String(Date.now()));
     cx.spawn(async (cx) => {
@@ -627,7 +849,7 @@ export default class ChiefOfStaff extends View {
     }
     if (a.do === "reject") { this.reject(u, cx); return cx.notify(); }
     // Mark as done: straight to Closed, written here; the agent still gets the message (Things, leftovers).
-    if (kind === "tasks" && /^done-task /.test(a.text ?? "")) this.patch("tasks", u.id, (it) => { it.phase = "checked"; it.closed_at = new Date().toISOString(); delete it.snoozed_until; }, cx);
+    if (kind === "tasks" && /^(done|close)-task /.test(a.text ?? "")) this.patch("tasks", u.id, (it) => { it.phase = "checked"; it.closed_at = new Date().toISOString(); delete it.snoozed_until; }, cx);
     // A task claimed by a live agent: its actions go to that agent, not the Chief.
     const claimer = kind === "tasks" && u.claimed_by ? findAgent(u.claimed_by) : null;
     if (claimer?.state === "live" && (a.do === "edit" || (a.do === "send" && a.text))) { this.toClaimer(u, a, claimer, cx); return cx.notify(); }
@@ -704,25 +926,14 @@ export default class ChiefOfStaff extends View {
     const t = theme(), s = scoped(this.state), k = agent(), list = this.visible(), proj = shared("ranch.project.active") ?? null;
     const snoozed = (s?.updates ?? []).filter((u) => !this.hidden.has(u.id) && snoozedNow(u));
     const waiting = list.filter(waits).length;
-    const head = h_flex().px(20).py(14).gap(10).items_center().border_b(1).border_color(t.border)
-      .child(div().w(26).h(26).rounded(7).bg(t.solid ?? t.foreground).text_color(t.solid_foreground ?? t.background).flex().items_center().justify_center().text_size(12).font_weight(700).child("CS"))
-      .child(v_flex().flex_1()
-        .child(h_flex().gap(6).items_baseline().child(div().text_size(17).font_weight(700).text_color(t.foreground).child("Chief of Staff"))
-          .when(Boolean(proj), (el) => el.child(div().text_size(15).text_color(t.dim).child(`· ${proj}`))))
-        .child(div().text_size(12).text_color(t.dim).child(
-          !k ? "The agent isn't running" : k.status === "working" ? "Running a round…" : `Last update ${hhmm(s?.updated)}`)))
-      .child(k ? this.button(t, "round", "Refresh", true, (_e, cx) => this.round(cx))
-        : this.button(t, "start", this.busy === "start" ? "Starting…" : "Start agent", true, (_e, cx) => this.start(cx)));
-
     const section = (title, extra) => h_flex().pt(16).pb(6).gap(8).items_center()
       .child(div().text_size(12).font_weight(650).text_color(t.dim).child(title))
       .when(extra != null, (el) => el.child(div().text_size(12).text_color(t.dim).child(extra)));
 
     const waitList = (s?.tasks ?? []).filter((x) => (x.phase === "proposed" || x.phase === "attention") && !snoozedNow(x));
-    const body = v_flex().px(20).pb(24)
+    const body = v_flex().pb(4)
       .when(this.error === "missing", (el) => el.child(div().pt(16).text_color(t.muted).child(`No ${DIR()}/state.json yet. Start the agent: it writes one after its first round.`)))
       .when(this.error === "unreadable", (el) => el.child(div().pt(16).text_color(t.blocked).child("state.json isn't valid JSON; the agent rewrites it on its next round.")))
-      .when(Boolean(s?.summary), (el) => el.child(div().pt(14).text_size(14).line_height("21px").text_color(t.foreground).child(s.summary)))
       // For now everything to act on lives in Tasks; updates only show if the agent still writes any.
       .when(list.length > 0, (el) => el.child(section("Updates")).child(v_flex().gap(8).children(list.map((u) => this.card(t, u)))))
       .when(snoozed.length > 0, (el) => el
@@ -733,56 +944,152 @@ export default class ChiefOfStaff extends View {
           .child(div().flex_1().text_size(13).text_color(t.foreground).truncate().child(u.title ?? ""))
           .child(div().flex_none().text_size(12).text_color(t.dim).child(until(u.snoozed_until)))
           .child(this.button(t, `wake-${u.id}`, "Wake", false, (_e, cx) => this.wake("updates", u.id, cx))))))))
-      .when((s?.projects ?? []).length > 0, (el) => el.child(section("Projects"))
-        .child(h_flex().gap(8).flex_wrap().children(s.projects.map((p, i) => {
-          const [w, c] = PROJECT[p.state] ?? PROJECT.quiet;
-          return v_flex().id(`p-${i}`).w(240).gap(4).p(10).rounded(10).border(1).border_color(t.border).bg(t.background)
-            .child(h_flex().gap(8).items_center().child(div().flex_1().text_size(13.5).font_weight(600).text_color(t.foreground).child(p.name ?? "")).child(this.pill(w, color(t, c))))
-            .child(div().text_size(12.5).text_color(t.muted).child(p.note ?? ""));
-        }))))
-      .when(waitList.length > 0, (el) => el.child(section("Waiting on you", String(waitList.length)))
-        .child(v_flex().gap(2).children(waitList.slice(0, 8).map((x) => h_flex().id(`w-${x.id}`).gap(10).items_center().px(10).py(7).rounded(8).cursor_pointer()
-          .hover((st) => st.bg(t.hover))
-          .on_click((_e, cx) => { this.tab = "tasks"; this.taskSel = x.id; localStorage.setItem("tab", "tasks"); cx.notify(); })
-          .child(div().w(7).h(7).rounded(99).flex_none().bg(color(t, "warn")))
-          .child(div().flex_1().min_w(0).text_size(13.5).text_color(t.foreground).truncate().child(x.title ?? ""))
-          .child(div().flex_none().text_size(12).text_color(t.dim).child(x.project ?? ""))))));
+      ;
 
-    // The right sidebar: what's coming (deadlines) and who's on it (agents that claimed a task).
-    const claimed = (s?.tasks ?? []).filter((x) => x.claimed_by && !["checked", "rejected"].includes(x.phase));
-    const side = div().id("cos-side").w(340).flex_none().h_full().overflow_y_scroll().border_l(1).border_color(t.border)
-      .child(v_flex().px(16).pb(20)
-        .child(section("Deadlines", (s?.deadlines ?? []).length ? null : "none"))
-        .child(v_flex().gap(10).children([...(s?.deadlines ?? [])].sort((a, b) => `${a.date} ${t24(a.time)}`.localeCompare(`${b.date} ${t24(b.time)}`)).map((d) => v_flex().gap(1)
-          .child(h_flex().gap(8).text_size(12).text_color(t.muted)
-            .child(div().flex_1().child(`${day(d.date)}${d.time ? " " + d.time : ""}`))
-            .child(div().flex_none().text_color(t.dim).child(d.project ?? "")))
-          .child(div().text_size(13).text_color(t.foreground).child(d.title ?? "")))))
-        .child(section("Agents on tasks", claimed.length ? null : "none"))
-        .child(v_flex().gap(2).children(claimed.map((x) => {
-          const k = terminals().find((a) => a.address === x.claimed_by);
-          const c = !k ? t.dim : k.status === "working" ? t.working : k.status === "blocked" ? color(t, "warn") : t.muted;
-          return v_flex().id(`ag-${x.id}`).gap(1).px(8).py(6).rounded(8).cursor_pointer().hover((st) => st.bg(t.hover))
-            .on_click((_e, cx) => { this.tab = "tasks"; this.taskSel = x.id; localStorage.setItem("tab", "tasks"); cx.notify(); })
-            .child(h_flex().gap(6).items_center()
-              .child(div().w(6).h(6).rounded(99).flex_none().bg(c))
-              .child(div().flex_1().min_w(0).text_size(13).font_weight(600).text_color(t.foreground).truncate().child(k ? agentName(k) : x.claimed_name ?? x.claimed_by))
-              .child(div().flex_none().text_size(11.5).text_color(t.dim).child(!k ? "gone" : k.status ?? "")))
-            .child(div().pl(12).text_size(12).text_color(t.muted).truncate().child(x.title ?? ""));
-        }))));
+    // ── Overview, Linear-style: one centered column of white cards on the off-white page ──
+    const tasksAll = s?.tasks ?? [], isOpen = (x) => !["checked", "rejected", "done"].includes(x.phase) && !x.closed_at && !x.rejected_at;
+    const openTask = (id, cx) => { this.tab = "tasks"; this.taskSel = id; localStorage.setItem("tab", "tasks"); cx.notify(); };
+    const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const today = ymd(new Date()), tomorrow = ymd(new Date(Date.now() + 864e5)), weekEnd = ymd(new Date(Date.now() + 7 * 864e5));
+    const upcoming = [...(s?.deadlines ?? [])].filter((d) => (d.date ?? "") >= today)
+      .sort((a, b) => `${a.date} ${t24(a.time)}`.localeCompare(`${b.date} ${t24(b.time)}`));
+    const claimed = tasksAll.filter((x) => x.claimed_by && !["checked", "rejected"].includes(x.phase));
+
+    // Calm, like Linear's team overview: an icon, a title, the summary as its description and one meta line; then
+    // plain lists (no cards), each row one line, a hairline between sections. Only what matters now is listed.
+    const projs = s?.projects ?? [];
+    const meta = [s?.updated ? `Updated ${hhmm(s.updated)}` : null].filter(Boolean);
+    const intro = v_flex().gap(10)
+      .child(image("mods/chief-of-staff/icons/chief-avatar.svg").w(28).h(28))
+      .child(div().pt(6).text_size(24).line_height("32px").font_weight(600).text_color(t.foreground).child("Today"))
+      .child(div().text_size(15).line_height("24px").text_color(t.muted).child(s?.summary ?? "No summary yet: the Chief writes one after its next round."))
+      .child(h_flex().pt(2).gap(6).text_size(13).text_color(t.muted)
+        .children(meta.flatMap((m, i) => (i ? [div().text_color(t.dim).child("·"), div().child(m)] : [div().child(m)]))));
+
+    const listRow = (id, click) => h_flex().id(id).h(36).mx(-8).px(8).gap(10).items_center().rounded(6).cursor_pointer().hover((st) => st.bg(t.hover)).on_click(click);
+    const right = (text) => div().flex_none().text_size(13).text_color(t.muted).child(text ?? "");
+    const title = (text, dim) => div().flex_1().min_w(0).truncate().text_size(14.5).text_color(dim ? t.muted : t.foreground).child(text ?? "");
+
+    const needsList = v_flex().children(waitList.slice(0, 6).map((x) => listRow(`w-${x.id}`, (_e, cx) => openTask(x.id, cx))
+      .child(div().size(14).flex_none().rounded(7).border(2).border_color(color(t, "warn")))
+      .child(title(x.title)).child(right(x.project))));
+
+    const projList = v_flex().children(projs.map((p, i) => {
+      const [w, c] = PROJECT[p.state] ?? PROJECT.quiet;
+      const open = tasksAll.filter((x) => x.project === p.name && isOpen(x)).length;
+      return listRow(`p-${i}`, (_e, cx) => { setShared("ranch.project.active", p.name); this.tab = "tasks"; localStorage.setItem("tab", "tasks"); cx.notify(); })
+        .tooltip(p.note ?? "")
+        .child(div().size(8).flex_none().rounded(4).bg(color(t, c)))
+        .child(div().w(150).flex_none().truncate().text_size(14.5).text_color(t.foreground).child(p.name ?? ""))
+        .child(title(String(p.note ?? "").replace(/^Next:\s*/i, ""), true))
+        .child(right(open ? `${open} open` : w));
+    }));
+    this.comingAll ??= false;
+    // Coming up: the Chief's deadlines and open tasks with a due date, grouped by day (the day named once, a narrow
+    // time column, at most 3 per day; items without a time under "Anytime" in their day). A task shows its status
+    // ring and opens on a click.
+    const pad = (n) => String(n).padStart(2, "0");
+    const dated = [
+      ...upcoming.map((d) => ({ date: d.date, time: d.time ? t24(d.time) : "", title: d.title, project: d.project })),
+      ...tasksAll.filter((x) => isOpen(x) && !snoozedNow(x) && x.due && !isNaN(new Date(x.due))).map((x) => {
+        const d = new Date(x.due);
+        return { date: ymd(d), time: `${pad(d.getHours())}:${pad(d.getMinutes())}`, title: x.title, project: x.project, task: x };
+      }),
+    ].sort((a, b) => `${a.date} ${a.time || "99"}`.localeCompare(`${b.date} ${b.time || "99"}`));
+    const dayGroups = [
+      ["Overdue", dated.filter((d) => d.date < today)], ["Today", dated.filter((d) => d.date === today)],
+      ["Tomorrow", dated.filter((d) => d.date === tomorrow)],
+    ].filter(([, l]) => l.length);
+    const laterItems = dated.filter((d) => d.date > tomorrow);
+    const comingRow = (d, when) => (d.task ? listRow(`cu-${d.task.id}`, (_e, cx) => openTask(d.task.id, cx)) : h_flex().h(30).mx(-8).px(8).items_center())
+      .gap(12)
+      .child(div().w(56).flex_none().text_size(13).text_color(d.date < today ? color(t, "warn") : t.dim).child(when))
+      .child(d.task ? div().flex_none().child(statusRing(t, d.task)) : div().w(14).flex_none())
+      .child(title(d.title))
+      .child(div().flex_none().text_size(12.5).text_color(t.dim).child(d.project ?? ""));
+    this.comingOpen ??= {};
+    const group = (key, label, rows, whenOf, cap = 3) => {
+      const all = this.comingOpen[key], shown = all ? rows : rows.slice(0, cap);
+      // A folded group (cap 0, Later) keeps its toggle at the right of its heading.
+      const toggle = (id) => div().id(id).flex().items_center().cursor_pointer().text_size(13).text_color(t.muted)
+        .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => { this.comingOpen[key] = !all; cx.notify(); })
+        .child(all ? "Show less" : `${rows.length - cap} more`);
+      return v_flex()
+        .child(h_flex().pb(2).gap(6).items_center().child(div().text_size(12).font_weight(500).text_color(key === "Overdue" ? color(t, "warn") : t.muted).child(label))
+          .child(div().text_size(12).text_color(t.dim).child(String(rows.length)))
+          .when(cap === 0, (el) => el.child(div().flex_1()).child(toggle(`more-${key}`))))
+        // Within a day: timed items first, then "Anytime" for the ones without a time.
+        // "Anytime" sits in the time column, on the first of those rows only.
+        .children(shown.map((d, i) => {
+          const firstLoose = key !== "Later" && key !== "Overdue" && !d.time && (i === 0 || shown[i - 1].time);
+          return comingRow(d, firstLoose ? "Anytime" : whenOf(d));
+        }))
+        .when(cap > 0 && rows.length > cap, (el) => el.child(toggle(`more-${key}`).h(26)));
+    };
+    const short = (date) => day(date).split(" ").slice(0, 2).join(" ");
+    const comingList = v_flex().gap(14)
+      // Today and Tomorrow in full; Overdue shows 3.
+      .children(dayGroups.map(([label, l]) => group(label, label, l, (d) => (label === "Overdue" ? short(d.date) : d.time), label === "Overdue" ? 3 : Infinity)))
+      .when(laterItems.length > 0, (el) => el.child(group("Later", "Later", laterItems, (d) => short(d.date), 0)));
+
+    const block = (name, count, content) => v_flex().pt(22).mt(22).border_t(1).border_color(t.border)
+      .child(h_flex().pb(8).gap(8).items_center()
+        .child(div().text_size(13).font_weight(500).text_color(t.foreground).child(name))
+        .when(count != null, (el) => el.child(div().text_size(13).text_color(t.muted).child(count))))
+      .child(content);
+
+    const overview = h_flex().w_full().justify_center().child(v_flex().w_full().max_w(760).px(28).pt(40).pb(48)
+      .child(body)
+      .child(intro)
+      .when(waitList.length > 0, (el) => el.child(block("Needs you", String(waitList.length), needsList)))
+      .when(projs.length > 0, (el) => el.child(block("Projects", null, projList)))
+      .when(dated.length > 0, (el) => el.child(block("Coming up", null, comingList))));
 
     const tasks = s?.tasks ?? [], waitingT = waitingTasks(tasks);
-    const tab = (id, label, count) => h_flex().id(`tab-${id}`).gap(6).items_center().px(10).h(32).cursor_pointer().text_size(13.5).font_weight(600)
-      .border_b(2).border_color(this.tab === id ? t.foreground : t.background ?? "#00000000")
+    // As high as the header, so the active tab's line sits on the header's own.
+    const tab = (id, label, count) => h_flex().id(`tab-${id}`).flex_none().h_full().gap(6).items_center().px(10).cursor_pointer().text_size(13.5).font_weight(600)
+      .border_b(2).border_color(this.tab === id ? t.foreground : "#00000000")
       .text_color(this.tab === id ? t.foreground : t.muted).hover((el) => el.text_color(t.foreground))
       .on_click((_e, cx) => { this.tab = id; localStorage.setItem("tab", id); if (id === "chat") { this.chat = []; this.loadChat(cx); } cx.notify(); })
       .child(label)
       .when(count > 0, (el) => el.child(this.pill(String(count), color(t, "warn"))));
-    const tabs = h_flex().px(14).gap(4).border_b(1).border_color(t.border)
+    const tabs = h_flex().flex_none().h_full().gap(4)
       .child(tab("overview", "Overview", waiting))
       .child(tab("chat", "Chat", 0))
       .child(tab("tasks", "Tasks", waitingT))
+      .child(tab("timeline", "Timeline", 0))
       .child(tab("history", "History", 0));
+    // One header: the title with Refresh beside it, the tabs at the right.
+    const refresh = div().id("round").size(24).flex_none().rounded(6).flex().items_center().justify_center().cursor_pointer()
+      .hover((el) => el.bg(t.hover)).tooltip("Refresh").on_click((_e, cx) => this.round(cx))
+      .child(svg("mods/chief-of-staff/refresh.svg").size(14).text_color(t.muted));
+    // ··· beside Refresh: Restart the Chief (ends it and starts a fresh one, which reads CLAUDE.md anew), have it
+    // re-read its instructions without a restart, or open its terminal.
+    const mi = (id, label, sub, on) => v_flex().id(id).px(10).py(7).rounded(7).cursor_pointer().hover((st) => st.bg(t.hover))
+      .on_click((_e, cx) => { this.headMenu = false; on(cx); cx.notify(); })
+      .child(div().text_size(13).font_weight(600).text_color(t.foreground).child(label))
+      .child(div().text_size(11.5).text_color(t.dim).child(sub));
+    const more = Popover.new("cos-head-more").anchor("top_left").open(Boolean(this.headMenu))
+      .on_open_change((on, cx) => { this.headMenu = on; cx.notify(); })
+      .trigger(div().id("cos-more").size(24).flex_none().rounded(6).flex().items_center().justify_center().cursor_pointer()
+        .when(Boolean(this.headMenu), (el) => el.bg(t.hover)).hover((el) => el.bg(t.hover)).tooltip("More")
+        .text_size(13).font_weight(700).text_color(t.muted).child("···"))
+      .when(Boolean(this.headMenu), (el) => el.content(v_flex().w(250).mt(4).p(4).rounded(10).border(1).border_color(t.border)
+        .bg(t.popover ?? t.background).shadow_lg()
+        .child(mi("cos-restart", "Restart Chief", "Ends it and starts a fresh one with the latest instructions", (cx) => this.restart(cx)))
+        .child(mi("cos-reread", "Re-read instructions", "Keeps the conversation; picks up CLAUDE.md changes", (cx) => cx.spawn(async () => {
+          if (await this.send("Your CLAUDE.md changed. Re-read it now and follow the new version from here on; then reply in one line.")) notify({ title: "Asked the Chief to re-read its instructions", level: "info" }); })))
+        .child(mi("cos-open", "Open its terminal", "See the Chief's own chat", (cx) => { if (k) this.openAgent(k.address); }))));
+    const head = h_flex().flex_none().h(60).pl(20).pr(10).gap(10).items_center().border_b(1).border_color(t.border)
+      .child(image("mods/chief-of-staff/icons/chief-avatar.svg").w(28).h(28).flex_none())
+      .child(v_flex().flex_1().min_w(0)
+        .child(h_flex().gap(6).items_center().child(div().flex_none().text_size(17).font_weight(700).text_color(t.foreground).child("Chief of Staff"))
+          .when(Boolean(proj), (el) => el.child(div().min_w(0).truncate().text_size(15).text_color(t.dim).child(`· ${proj}`)))
+          .child(k ? refresh : this.button(t, "start", this.busy === "start" ? "Starting…" : "Start agent", true, (_e, cx) => this.start(cx)))
+          .when(Boolean(k), (el) => el.child(more)))
+        .child(div().text_size(12).text_color(t.dim).truncate().child(
+          !k ? "The agent isn't running" : k.status === "working" ? "Running a round…" : `Last update ${hhmm(s?.updated)}`)))
+      .child(tabs);
     const ui = {
       tint, color, until,
       pill: (x, c) => this.pill(x, c), button: (...a) => this.button(...a),
@@ -809,11 +1116,19 @@ export default class ChiefOfStaff extends View {
       thingsOptIn: (task, cx) => this.thingsOptIn(task, cx),
       thingsEdit: (task, cx) => this.sendThingsEdit(task, cx),
       thingsNow: (task, cx) => this.thingsNow(task, cx),
+      thingsRequest: (task, cx) => this.thingsRequest(task, cx),
+      cancelJob: (task, id, cx) => this.setJob(task, id, (j) => { j.status = "cancelled"; j.done_at = new Date().toISOString(); }, cx),
+      retryJob: (task, id, cx) => this.setJob(task, id, (j) => { j.status = "pending"; j.at = new Date().toISOString(); delete j.result; }, cx),
       editBox: this.editBox,
       talkBox: this.talkBox,
+      mention: () => this.mention, mentionIdx: () => this.mentionIdx ?? 0, mentionMatches: () => this.mentionMatches(),
+      pickMention: (x, cx) => this.pickMention(x, cx),
+      moveMention: (d, cx) => { const n = this.mentionMatches().length; if (n) { this.mentionIdx = ((this.mentionIdx ?? 0) + d + n) % n; cx.notify(); } },
+      closeMention: (cx) => { this.mention = null; cx.notify(); },
+      animate: () => { this.animUntil = Date.now() + 500; },
       talkTarget: (task) => this.talkTarget(task),
       setTalkTo: (task, to, cx) => { this.talkTo[task.id] = to; cx.notify(); },
-      talk: (task, cx) => this.talk(task, cx),
+      talk: (task, cx, typed) => this.talk(task, cx, typed),
       refreshTask: (task, cx) => this.refreshTask(task, cx),
       acceptChange: (task, cx) => { cx.spawn(async () => { if (await this.send(`accept-change ${task.id}`)) notify({ title: "Sent to the Chief: accept change", level: "info" }); }); },
       dismissChange: (task, cx) => this.patch("tasks", task.id, (it) => { delete it.proposed_change; }, cx),
@@ -821,15 +1136,15 @@ export default class ChiefOfStaff extends View {
       chiefRunning: () => Boolean(agent()),
       setMetaTo: (to) => { this.metaTo = to; localStorage.setItem("metaTo", to); },
     };
-    return v_flex().id("cos").size_full().bg(t.surface ?? t.background).text_color(t.foreground)
+    // The page color (#f9f9fa in light) under the header and every tab, so the header blends in; cards stay white.
+    return v_flex().id("cos").size_full().bg(t.background).text_color(t.foreground)
       .child(head)
-      .child(tabs)
       .child(this.tab === "tasks"
-        ? h_flex().flex_1().min_h(0).child(tasksView(this, t, tasks, ui))
+        ? h_flex().flex_1().min_h(0).min_w(0).w_full().overflow_hidden().child(tasksView(this, t, tasks, ui))
         : this.tab === "history" ? h_flex().flex_1().min_h(0).child(historyView(this, t, s?.rounds, tasks, ui))
+        : this.tab === "timeline" ? h_flex().flex_1().min_h(0).child(timelineView(this, t, tasks, ui))
         : this.tab === "chat" ? h_flex().flex_1().min_h(0).child(this.chatView(t, k))
         : h_flex().flex_1().min_h(0).items_start()
-          .child(div().id("cos-scroll").flex_1().min_w(0).h_full().overflow_y_scroll().child(body))
-          .child(side));
+          .child(div().id("cos-scroll").flex_1().min_w(0).h_full().overflow_y_scroll().bg(t.background).child(overview)));
   }
 }

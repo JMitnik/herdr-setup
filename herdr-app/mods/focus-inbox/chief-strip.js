@@ -1,7 +1,7 @@
 // The Chief of Staff's own strip on top of the Threads inbox, instead of a card among the chats: an avatar, "Chief",
 // one line from it, and counts of what waits (updates, tasks). A click shows its dashboard tab (mods/chief-of-staff),
 // opening it the first time. The dashboard publishes the counts in shared "chief-of-staff.summary".
-import { div } from "gpui-kit";
+import { div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { panes, focused, run, shared } from "herdr";
 import { focusPane } from "./zoom.js";
@@ -28,8 +28,7 @@ export function chiefStrip(view, t) {
     .role("button").accessibility_label("Open the Chief of Staff")
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click((_e, cx) => { openChief(); cx.notify(); })
-    .child(div().w(34).h(34).rounded(9).flex_none().flex().items_center().justify_center()
-      .bg(t.foreground).text_color(t.background).text_size(12.5).font_weight(800).child("CS"))
+    .child(image("mods/chief-of-staff/icons/chief-avatar.svg").w(34).h(34).flex_none())
     .child(v_flex().flex_1().min_w(0)
       .child(div().text_size(14).font_weight(700).text_color(t.foreground).child("Chief"))
       .child(div().text_size(12).text_color(t.muted).truncate().child(line)))

@@ -1,4 +1,4 @@
-import { panes, run, spaces } from "herdr";
+import { panes, run, spaces, terminals } from "herdr";
 import { prepareSpace } from "./space-arrival.js";
 
 // A tab draws its zoomed pane whichever pane is focused, and focusing moves no zoom: the card would light one agent while another
@@ -14,6 +14,9 @@ export function focusPane(pane) {
   run("pane.focus", { pane });
 }
 export function focusAgent(terminal) {
+  // Shown as a chat (its terminal parked, mods/chat): the chat pane is where it is.
+  const chat = terminals().find(k => k.address === terminal)?.labels?.["herdr.chat"];
+  if (chat && !panes().some(p => p.terminal === terminal) && panes().some(p => p.pane === chat)) return focusPane(chat);
   zoomTo(p => p.terminal === terminal);
   run("agent.focus", { terminal });
 }

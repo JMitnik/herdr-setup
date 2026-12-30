@@ -28,7 +28,25 @@ When asked for a round ("Run a round.", or the dashboard's Refresh), do this:
    `projects/*/deadlines.md`. Add an update of kind "deadline" for anything due
    today or tomorrow.
 4. **Projects.** One line per project in `projects`: its state and what's next.
-5. Write state.json (whole file, valid JSON, under 200 KB) and set `updated`.
+5. **Status updates from working agents.** For every task in progress (phase
+   `approved`) with a `claimed_by`, look the agent up in `hc ls --json`. Skip it
+   when the terminal is gone, or when it has not been active since the task's last
+   entry in `status_updates` or its `status_checked_at`, whichever is later
+   (nothing new to report). Otherwise ask it:
+   `hc send <claimed_by> "Status update for the Chief of Staff on task <id> (<title>): reply only with hc send <chief-id> \"status-update <id> | <on-track|at-risk|off-track> | <2-3 plain sentences: what is done, what is left> | <the next step>\". Don't stop your work for it."` (put your own `$HC_TERMINAL_ID` in place of `<chief-id>`).
+   Don't wait for the answers inside the round. When a `status-update <id> | …`
+   message comes in (now or later), first compare it with the task's last entry in
+   `status_updates`. Store it only when something actually changed: the health,
+   a step finished, a new blocker or decision, a different next step or who takes
+   it. The same news in other words is not a change: drop it silently and only
+   set `status_checked_at` (now) on the task, so the next round knows it asked.
+   When it did change, append it to that task's `status_updates`
+   (keep the last 10): `{ "at": now, "from": "<the agent's name>", "terminal":
+   "<claimed_by>", "health": "on-track" | "at-risk" | "off-track", "text": "…",
+   "next": "…" }`. The dashboard shows each as a Status update card in the task's
+   Activity. A health of at-risk or off-track also gets a `notes` line on the task
+   saying why. Never change the task's phase for a status update alone.
+6. Write state.json (whole file, valid JSON, under 200 KB) and set `updated`.
 
 ## Messages from the dashboard
 
@@ -243,6 +261,8 @@ Messages from the dashboard about tasks (always re-read state.json before writin
   Talking about a task puts it In Progress: if its phase is `proposed`, `done` or `attention`, set it to `approved` as the very first step, before the work. Not when the message only closes, rejects or snoozes the task, or when it is already closed. In Progress reached this way is not an approval: a mail draft, a document change or another waiting proposal still needs its own `approve-task` or `accept-change`. (the person, Dec 28)
   The same goes for a snoozed task, just like one in Todo: when the person chats about it or edits it (`task-message`, `edit-task`), set it to `approved` and remove its `snoozed_until`, so it is back in In Progress right away. Not when the message itself asks to snooze, close or reject. (the person, Dec 29)
 - `refresh-task <id>` (the task's Refresh button): check whether this one task is still up to date. Re-read its sources (the mail thread, the document, the transcript, Calendar, Things as relevant) and, if it is claimed by a live agent, ask that agent with `hc send <claimed_by> "Status check from the Chief of Staff on task <id>: one line on where it stands, anything changed or blocking?"`, then `hc wait`/`hc read` it (don't wait more than a few minutes; if it is busy or blocked, say so). Then update the task by the rules above: a `notes` entry for news, `proposed_change` for a needed change, a phase change only where the rules allow it (e.g. the agent finished: `done`). Always write `refreshed_at` (now) and `refresh_note` (a few words: "No changes", "Agent finished, moved to To Review", "Proposed a change"). Log it in `rounds` with trigger `refresh` only if something changed.
+- `scheduled-check <task-id> <job-id>`: a check-in the person asked for earlier is due now (the dashboard keeps the clock and sends this once). Do what it was for, as the message says: check the task, its sources and the agent working on it. Then append your finding to the task's `thread` and set that job in the task's `scheduled` list to `"status": "done"`, `"done_at"`, `"result"` (one line). Don't schedule a follow-up yourself unless the person asked for repeats.
+- A `task-message` asking for a later check-in that the dashboard did not schedule (it says so when it did), e.g. "check tomorrow at 9" or "look again after the meeting": add the job yourself to the task's `scheduled` list: `{ "id": "job-<short>", "at": <ISO time it should run>, "created_at": <now>, "what": <the person's words>, "status": "pending", "to": { "kind": "chief", "name": "Chief" } }`, and say when in your answer. The dashboard fires it; never sleep or poll for it.
 - `accept-change <id>`: apply that task's `proposed_change` to the task (and carry it out if it asks for work, as for approve), then delete `proposed_change`. Dismissing needs no message: the dashboard deletes the field.
 - Snooze (was Later) needs no message: the dashboard sets `snoozed_until` itself (see above).
 - Rejecting needs no message: the dashboard sets phase `rejected` (and `rejected_at`) in state.json itself. Keep such tasks as they are; never propose the same thing again unless something changes.

@@ -10,6 +10,7 @@
 // view, Wake, a pin or Settle ends it.
 
 import { forkChat, newChatHere } from "./fork.js";
+import { chatSwap, parkedAgents } from "./chat-swap.js";
 import { openHandoff, initHandoff, handoffView } from "./handoff.js";
 import { tip } from "./tip.js";
 import { densitySwitch, isCompact, setDensity } from "./density.js";
@@ -166,6 +167,8 @@ export default class Inbox extends View {
         else if (command === "fork" || command.startsWith("fork:")) forkChat(command.slice("fork:".length) || null);
         else if (command === "new-chat" || command.startsWith("new-chat:")) newChatHere(command.slice("new-chat:".length) || null);
         else if (command === "handoff") openHandoff();
+        // `focus-inbox.chat-swap` (palette): the focused agent pane as a chat, or back to its terminal (chat-swap.js).
+        else if (command === "chat-swap") chatSwap();
         // `focus-inbox.peek-worker:<address>`: a worker in the peek dialog with its status sidebar (worker-peek.js).
         else if (command.startsWith("peek-worker:")) openWorkerPeek(command.slice("peek-worker:".length));
         // `focus-inbox.chief-of-staff`: show the Chief of Staff tab (mods/chief-of-staff), opening it the first time.
@@ -410,7 +413,9 @@ export default class Inbox extends View {
     if (publish) this.consumeUndo(cx);
     else if (JSON.stringify(shared(KEY.undo)) !== JSON.stringify(this.undoRequest)) cx.timer.after(0, (cx) => { this.consumeUndo(cx); cx.notify(); });
     const now = Date.now();
-    const runs = agents(), all = terminals(), ps = panes(), sp = spaces(), f = focused();
+    const all = terminals(), ps = panes(), sp = spaces(), f = focused();
+    // Agents shown as a chat (their terminal parked) are still agents here (chat-swap.js).
+    const listedRuns = agents(), runs = [...listedRuns, ...parkedAgents(all, ps, sp, f).filter((x) => !listedRuns.some((a) => a.address === x.address))];
     // `pane:<id>` is a mod card's address, in t3-inbox.rows too. Docked alone, keep the original one-card-per-agentless-tab rule.
     // Home's mod is no one's work, whatever it reports (docs/adr/0005).
     let every = [...runs, ...sp.filter((s) => s.id !== shared(KEY.home)).flatMap((s) => s.tabs.flatMap((c) => {

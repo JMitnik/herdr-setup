@@ -12,6 +12,14 @@ export const isImage = (p) => IMAGE.test(p);
 
 // The clipboard's files or image, here (Wayland). [{ path, name, image, temp }] or [].
 export async function fromClipboard() {
+  // macOS: clip.jxa reads the pasteboard (copied files as paths, or a copied image saved as a PNG).
+  const mac = (await exec("uname", []).catch(() => null))?.stdout?.trim() === "Darwin";
+  if (mac) {
+    const dir = `${appHome()}/data/chat-attach`;
+    const r = await exec("osascript", ["-l", "JavaScript", `${appHome()}/mods/chat/clip.jxa`, dir]).catch(() => null);
+    const list = (r?.stdout ?? "").split("\n").filter(Boolean);
+    return list.map((p) => ({ path: p, name: base(p), image: isImage(p), temp: p.startsWith(`${dir}/pasted-`) }));
+  }
   const types = (await exec("sh", ["-c", "wl-paste --list-types 2>/dev/null"]).catch(() => null))?.stdout?.split("\n") ?? [];
   if (types.includes("text/uri-list")) {
     const r = await exec("sh", ["-c", "wl-paste -n -t text/uri-list 2>/dev/null"]);
@@ -59,7 +67,7 @@ const VIEW = `
 d="$1"; shift; mkdir -p "$d"
 for p in "$@"; do
   [ -f "$p" ] || continue
-  s=$(magick identify -format '%w %h' "$p[0]" 2>/dev/null) || s=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=' ' "$p" 2>/dev/null)
+  s=$(magick identify -format '%w %h' "$p[0]" 2>/dev/null) || s=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=' ' "$p" 2>/dev/null) || s=$(sips -g pixelWidth -g pixelHeight "$p" 2>/dev/null | awk '/pixelWidth/{w=$2} /pixelHeight/{h=$2} END{if(w&&h) print w" "h; else exit 1}')
   [ -n "$s" ] || continue
   n=$(printf '%s' "$p" | cksum | cut -d' ' -f1)-$(printf '%s' "\${p##*/}" | tr -c 'A-Za-z0-9._-' '_')
   [ -f "$d/$n" ] || ln -f "$p" "$d/$n" 2>/dev/null || cp "$p" "$d/$n" 2>/dev/null || continue

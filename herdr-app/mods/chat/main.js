@@ -24,7 +24,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, VirtualListScrollHandle, TextView, v_virtual_list, InputState, Input } from "gpui-base";
-import { focused, props, run, theme, home, hc, exec, shared, setShared, watchFolder, window, settings, playSound, notify, appHome, readTextFile, writeTextFile, nextCommand, openOverlay, knownAgents, machines, layout } from "herdr";
+import { focused, props, run, theme, home, hc, exec, shared, setShared, watchFolder, window, settings, playSound, notify, appHome, readTextFile, writeTextFile, nextCommand, openOverlay, knownAgents, machines, layout, pickFiles as herdrPickFiles } from "herdr";
 import { agents, panes, terminals, spaces, inRender } from "./live.js";
 import * as fs from "fs/promises";
 import { FIND, LOG, Conversation, records, resultText, summary, excerpt, names, pilotLine } from "./core/chat-log.js";
@@ -322,6 +322,10 @@ export default class Chat extends View {
           { keystroke: "shift-enter", action: "chat_find_prev", context: `chat_find > ${ctx}` },
           { keystroke: "up", action: "chat_recall_up", context: `chat_recall > ${ctx}` },
           { keystroke: "down", action: "chat_recall_down", context: `chat_recall > ${ctx}` });
+        // Option+] / Option+[ (the side panels) from the box: on a Mac the box would type ‘ or “ instead.
+        for (const c of ["chat_composer", "chat_slash", "chat_recall"]) keys.push(
+          { keystroke: "alt-]", action: "chat_panel_right", context: `${c} > ${ctx}` },
+          { keystroke: "alt-[", action: "chat_panel_left", context: `${c} > ${ctx}` });
       }
       try { cx.bind_keys(keys); } catch {}
     }
@@ -2834,6 +2838,8 @@ export default class Chat extends View {
   // clips: part → px its words show, last: the last part shown }. Its parts' heights are
   // estimated from their words.
   foldOf(x, ps) {
+    // Long replies show whole: no Show more.
+    return null;
     const q = this.findQuery().toLowerCase();
     if (q && String(x.text).toLowerCase().includes(q)) return null;
     const w = Math.max(240, Math.floor(Math.min(this.width, COLUMN) * 0.8)) - 24;
@@ -3021,16 +3027,18 @@ export default class Chat extends View {
     const pad = (el) => col(el, 18, 7);
     // The person's words on the right in an accent tint; the agent's on the left, quieter.
     const most = Math.max(240, Math.floor(Math.min(this.width, COLUMN) * 0.8));
-    const bubble = (text, faded) => h_flex().w_full().justify_end().child(
+    // gray: a message the agent hasn't taken yet (sent or queued, not in its log): a neutral bubble until it is.
+    const bubble = (text, faded, gray = false) => h_flex().w_full().justify_end().child(
       // An accent tint under the normal text color: readable in light and dark themes (the
       // accent's own text color on the full accent was too faint on light accents).
-      div().max_w(most).px(12).py(8).rounded(12).bg(t.accent + "33").border_1().border_color(t.accent + "4d")
-        .text_color(t.foreground).when(faded, (el) => el.opacity(0.55))
+      div().max_w(most).px(12).py(8).rounded(12).bg(gray ? t.hover : t.accent + "33").border_1().border_color(gray ? t.border : t.accent + "4d")
+        .text_color(gray ? t.muted : t.foreground).when(faded, (el) => el.opacity(0.55))
         .child(TextView.markdown(`${pre}chat-md-${x.id}`, this.findMark(typed(this.mentionsIn(text))) || " ").selectable(true)));
+    // The agent's reply as plain text on the chat's own background, the full column wide (as T3 Code shows it), no card.
     const theirs = (text) => h_flex().w_full().justify_start().child(
-      div().max_w(most).px(12).py(8).rounded(12).bg(t.raised).text_color(t.foreground)
+      div().w_full().min_w(0).py(2).text_color(t.foreground)
         // Folded: only the lines that show (shownLines()), as their own view
-        .child(x.clip ? this.clipped(t.raised, x.clip, TextView.markdown(`${pre}chat-md-fold-${x.id}`, this.findMark(this.mentionsIn(shownLines(text, x.clip, most - 24))) || " ").selectable(true))
+        .child(x.clip ? this.clipped(t.background, x.clip, TextView.markdown(`${pre}chat-md-fold-${x.id}`, this.findMark(this.mentionsIn(shownLines(text, x.clip, most - 24))) || " ").selectable(true))
           : TextView.markdown(`${pre}chat-md-${x.id}`, this.findMark(this.mentionsIn(text)) || " ").selectable(true)));
     const fileLine = (label) => h_flex().gap(5).items_center().text_size(12).text_color(t.dim)
       .child(svg("mods/chat/paperclip.svg").size(12).flex_none()).child(div().truncate().child(label));
@@ -3052,7 +3060,7 @@ export default class Chat extends View {
           .when(x.images > (x.paths?.length ?? 0), (el) => el.child(fileLine(imagesLine(x.images)))));
       case "pending":
         return pad(v_flex().w_full().items_end().gap(3)
-          .when(Boolean(x.text), (el) => el.child(bubble(x.text, !x.delivered || Boolean(x.failed))))
+          .when(Boolean(x.text), (el) => el.child(bubble(x.text, !x.delivered || Boolean(x.failed), !x.failed)))
           .when(x.files?.length > 0, (el) => el.child(fileLine(x.files.join(", "))))
           .when(Boolean(x.failed), (el) => el.child(div().text_size(12).text_color(t.blocked).cursor_pointer().child(notSent(x.failed))))
           .when(!x.failed && x.late, (el) => el.child(div().text_size(12).text_color(t.dim).child(WORDS.late)))
@@ -3699,6 +3707,18 @@ export default class Chat extends View {
   // The desktop's own file picker (pick-files.py, xdg-desktop-portal): the chosen files join
   // the message as tiles, as a drop or a paste makes them.
   pickFiles(cx) {
+    // macOS: Herdr's own file picker (pick-files.py needs the Linux desktop portal).
+    if (window()?.platform === "macos") {
+      cx.spawn(async (cx) => {
+        const list = await herdrPickFiles({ multiple: true, prompt: "Attach" }).catch(() => null);
+        if (!list?.length) return;
+        this.addFiles(attach.paths(list));
+        this.saveSoon(cx);
+        this.box.focus();
+        cx.notify();
+      });
+      return;
+    }
     cx.spawn(async (cx) => {
       const r = await exec("sh", ["-c", 'P=/usr/bin/python3; [ -x "$P" ] || P=python3; exec "$P" -I "$1"', "x", `${appHome()}/mods/chat/pick-files.py`]).catch(() => null);
       const list = (r?.stdout ?? "").split("\n").filter(Boolean);
@@ -3846,8 +3866,14 @@ export default class Chat extends View {
       .on_action("chat_slash_close", take(() => { this.slashOff = this.box.value().replace(/\n+$/, ""); }))
       .on_action("chat_recall_up", take(() => this.recallStep(1)))
       .on_action("chat_recall_down", take(() => this.recallStep(-1)))
+      .on_action("chat_panel_right", take(() => run("panel-toggle.right")))
+      .on_action("chat_panel_left", take(() => run("panel-toggle.left")))
       .on_key_down((e, cx) => {
         const k = e.key, m = e.modifiers ?? {};
+        // The same keys, should the binding not reach here first.
+        if (m.alt && !m.platform && !m.control && ["]", "‘", "[", "“"].includes(k)) {
+          run(k === "]" || k === "‘" ? "panel-toggle.right" : "panel-toggle.left"); cx.stop_propagation(); return;
+        }
         // The "/" list: Up and Down choose, Tab or Enter takes one, Escape closes it.
         if (list.length) {
           const sel = Math.min(this.slashSel, list.length - 1);
@@ -3894,7 +3920,10 @@ export default class Chat extends View {
       .when(rec === "idle", (el) => el.child(h_flex().h(36).pl(6).pr(6).gap(4).items_center()
         // Attach on the left, as ChatGPT and Claude have it: the desktop's file picker.
         .child(this.round("chat-attach", "mods/chat/plus.svg", t, "ghost", (cx) => this.pickFiles(cx)))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.blocked).child(rec === "idle" ? this.dict.error ?? "" : ""))
+        // The mic's last error; a click hides it.
+        .child(div().id("dict-error").flex_1().min_w(0).truncate().text_size(12).text_color(t.blocked)
+          .when(rec === "idle" && Boolean(this.dict.error), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.dict.error = null; cx.notify(); }))
+          .child(rec === "idle" ? this.dict.error ?? "" : ""))
         .when(Boolean(this.addr), (el) => el.children(this.pickParts(t, true)))
         .when(!this.addr && this.phase === "fresh" && Boolean(this.choice?.sel) && Boolean(cx), (el) => el.child(this.freshPick(t, cx)))
         .when(addonOn("voice"), (el) => el.child(this.round("chat-mic", "mods/chat/mic.svg", t, "ghost", (cx) => this.toggleDictation(cx))))
@@ -4153,7 +4182,20 @@ export default class Chat extends View {
     // What sits under the list (an ask card, the working line) changes its height: stay on the newest.
     const below = `${this.asks.length}|${this.sasks.map((a) => a.name + (a.kept ? "+" : "")).join(",")}|${this.wasks.map((a) => a.id).join(",")}|${[this.addr, ...this.workerTasks().keys()].map((a) => openCard(a)?.id ?? "").join("")}|${st}|${this.focused}|${this.queue.length}|${Boolean(this.call)}|${this.files.length}|${Boolean(this.quote)}`;
     if (below !== this.below) { this.below = below; if (this.pinned) this.stick = true; }
-    if (Math.abs(this.heightsFor - this.width) > 1) { this.heights.clear(); this.measuredAt.clear(); this.heightsFor = this.width; this.measureGen++; }
+    // A new width: keep each row's last height (close enough while resizing) and measure every row again, instead of
+    // dropping them all to guesses, which clipped the messages and made them jump on every frame of a resize.
+    // A new width: while it keeps changing (a resize drag) the rows keep their last heights, so they don't jump to
+    // guesses every frame; once it has held still for 300 ms the heights are dropped and measured afresh, as before.
+    if (Math.abs(this.heightsFor - this.width) > 1) {
+      this.heightsFor = this.width;
+      const gen = (this.resizeGen = (this.resizeGen ?? 0) + 1);
+      cx.timer.after(300, (cx) => {
+        if (gen !== this.resizeGen) return;
+        this.heights.clear(); this.measuredAt.clear(); this.measureGen++;
+        if (this.pinned) this.stick = true;
+        cx.notify();
+      });
+    }
     const keys = rows.map((x) => this.key(x));
     // Every size a real number of pixels: one NaN, zero or runaway height leaves the list blank.
     const sizes = rows.map((x, i) => {

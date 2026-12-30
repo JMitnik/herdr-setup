@@ -3,7 +3,9 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import * as stacked from "./stacked.js";
-import { attachState, attachmentsCard } from "./attachments-card.js";
+// agents() with the agents shown as a chat (their terminal parked behind a chat pane) added back.
+import { agents } from "./agents-all.js";
+import { attachState, attachmentsCard, attachCount } from "./attachments-card.js";
 import { TicketReader } from "./reader.js";
 import { readerSpec, findPage } from "./lib/reader-model.js";
 import { v_flex, h_flex } from "gpui-base";
@@ -14,7 +16,6 @@ import {
   readTextFile,
   watchFolder,
   spaces,
-  agents,
   panes,
   terminals,
   focused,
@@ -257,7 +258,8 @@ export default class RanchSession extends View {
       inTab,
       chosen,
       status: chosen ? agentStatus(chosen.status, (shared("ranch.activity") ?? {})[tabId], Date.now()) : null,
-      cwd: pane?.cwd ?? null,
+      // An agent shown as a chat has no pane of its own: its terminal says where it works.
+      cwd: pane?.cwd ?? (chosen ? (((k) => k?.foreground?.cwd ?? k?.cwd ?? null)(terminals().find((k) => k.address === chosen.address))) : null),
       branch: pane?.branch ?? null,
     };
   }
@@ -1015,23 +1017,40 @@ export default class RanchSession extends View {
       body.child(stacked.details(this,t,s));
       body.child(stacked.status(this,t,s));
     } else body.child(this.emptySection(t, "Agent", "No agent in this tab."));
-    if (wfData) body.child(stacked.wayfinder(this,t,s,wfData,wfOff));
-    if (s.chosen && set.session.tasks && this.mainTasks(s)?.parsed?.store?.tasks?.length) body.child(this.tasksCard(t, s, null));
-    if (s.chosen) {
-      const subs = this.subsCard(t, s);
-      if (subs) body.child(subs);
-      if (!subs || this.subsExpanded(s))
-        for (const card of this.subTaskCards(t, s)) body.child(card);
-      const summary = this.summaryCard(t, s);
-      if (summary) body.child(summary);
+    // Below the agent's details, one section at a time behind a segmented switch: Tasks, Wayfinder, Attachments, Git.
+    // Tasks always; Wayfinder, Attachments and Git only when the chat has them.
+    if (!this.att) this.att = attachState();
+    const gitCard = set.session.git ? this.gitCard(t, s, set) : null;
+    const tabs = [["tasks", "Tasks"], ...(wfData ? [["wayfinder", "Wayfinder"]] : []),
+      ...(s.chosen && attachCount(this, s, cx) > 0 ? [["attachments", "Attachments"]] : []), ...(gitCard ? [["git", "Git"]] : [])];
+    const cur = tabs.some(([k]) => k === this.wfPref(s.tab?.id).itab) ? this.wfPref(s.tab?.id).itab : "tasks";
+    // Each tab as wide as its label plus padding, sharing what's left; when the panel is too narrow the bar scrolls.
+    if (tabs.length > 1) body.child(div().px(14).pt(16).pb(4).child(h_flex().id("itabs").w_full().p(3).gap(2).rounded(10).border(1).border_color(t.border).overflow_x_scroll()
+      .children(tabs.map(([k, label]) => div().id(`itab-${k}`).flex_grow(1).flex_shrink_0().px(12).h(28).rounded(7).flex().items_center().justify_center().whitespace_nowrap()
+        .text_size(12.5).cursor_pointer().when(k === cur, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
+        .when(k !== cur, (el) => el.text_color(t.muted).hover((st) => st.text_color(t.foreground)))
+        .on_click((_e, cx2) => { this.wfSetPref(s.tab?.id, { itab: k }); cx2.notify(); }).child(label)))));
+    const none = (txt) => div().px(16).py(14).text_size(12.5).text_color(t.dim).child(txt);
+    if (cur === "tasks") {
+      const has = s.chosen && set.session.tasks && this.mainTasks(s)?.parsed?.store?.tasks?.length;
+      if (has) body.child(this.tasksCard(t, s, null));
+      if (s.chosen) {
+        const subs = this.subsCard(t, s);
+        if (subs) body.child(subs);
+        if (!subs || this.subsExpanded(s))
+          for (const card of this.subTaskCards(t, s)) body.child(card);
+        if (!has && !subs) body.child(none("No tasks reported yet."));
+      } else body.child(none("No agent in this tab."));
+    } else if (cur === "wayfinder") {
+      body.child(wfData ? stacked.wayfinder(this,t,s,wfData,wfOff) : none("No Wayfinder map in this folder."));
+    } else if (cur === "attachments") {
       // Attachments: files and links that go into the chat's message box with a click (attachments-card.js).
       if (!this.att) this.att = attachState();
-      body.child(attachmentsCard(this, t, s, cx));
-    }
-    if (set.session.git) {
-      const git = this.gitCard(t, s, set);
-      if (git) body.child(git);
-      for (const node of this.prExtras(t, s, set)) body.child(node);
+      body.child(s.chosen ? attachmentsCard(this, t, s, cx) : none("No agent in this tab."));
+    } else if (cur === "git") {
+      const git = gitCard;
+      if (git) { body.child(git); for (const node of this.prExtras(t, s, set)) body.child(node); }
+      else body.child(none("Not a Git folder."));
     }
     return frame.child(body);
   }
@@ -1271,7 +1290,7 @@ export default class RanchSession extends View {
 
   /** A section label: small caps-style, quieter than the content under it. */
   cardTitle(t, text) {
-    return div().text_size(14).font_family("Helvetica Neue").font_weight(600).text_color(t.foreground).min_w(0).truncate().child(String(text));
+    return div().text_size(12.5).font_family("Helvetica Neue").font_weight(600).text_color(t.muted).min_w(0).truncate().child(String(text));
   }
 
   /** A count beside a section label ("7/9"), in the content colour. */

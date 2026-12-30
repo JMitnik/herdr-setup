@@ -84,6 +84,12 @@ function copy(it, cx) {
   notify({ title: it.kind === "link" ? "Link copied" : "Path copied", body: it.name, level: "info" });
 }
 
+// How many attachments this chat shows (its own and its folder's pinned ones): the panel only offers the tab when there are any.
+export function attachCount(view, s, cx) {
+  attachEnsure(view, cx);
+  return visibleItems(view.att.store, s.cwd, view.mainTasks(s)?.parsed?.store?.session?.id ?? null).length;
+}
+
 export function attachmentsCard(view, t, s, cx) {
   attachEnsure(view, cx);
   const a = view.att;
@@ -125,7 +131,7 @@ export function attachmentsCard(view, t, s, cx) {
     if (a.form) { closeForm(cx); return; }
     const clip = String(cx.read_from_clipboard() ?? "").trim();
     const url = looksLikeUrl(clip) ? clip : "";
-    const title = InputState.new({ placeholder: url ? linkName(url) : "Title, e.g. Liantis SOW", value: "" });
+    const title = InputState.new({ placeholder: url ? linkName(url) : "Title, e.g. Acme SOW", value: "" });
     const link = InputState.new({ placeholder: "https://docs.google.com/…", value: url });
     for (const input of [title, link]) {
       input.on("submit", (_e, cx) => saveLink(cx));

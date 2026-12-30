@@ -14,7 +14,7 @@
       "words": "new claude chat agent terminal tab same folder start"
     },
     {
-      "title": "Handoff to a new agent\u2026",
+      "title": "Handoff to a new agent…",
       "command": "focus-inbox.handoff",
       "words": "handoff hand off new agent fresh restart claude prompt same terminal start over"
     },
@@ -22,6 +22,11 @@
       "title": "Open Chief of Staff",
       "command": "focus-inbox.chief-of-staff",
       "words": "chief of staff dashboard overview projects deadlines transcripts meetings briefing"
+    },
+    {
+      "title": "Show as chat / terminal",
+      "command": "focus-inbox.chat-swap",
+      "words": "chat rendered render terminal tui switch toggle view pane agent claude codex"
     }
   ]
 }

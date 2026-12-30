@@ -2,11 +2,76 @@
 // of Staff proposes to do (from meetings, mail and agreements) before anyone approves it, what it is carrying out, and
 // what it checked afterwards. Later (snooze) and Reject are metadata the dashboard writes to state.json itself; the
 // other buttons send the agent a message (approve-task, edit-task, done-task, repropose-task, close-task).
-import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, Popover, Textarea } from "gpui-base";
+import { div, svg, image } from "gpui-kit";
+import { v_flex, h_flex, Input, Popover, Popup, Textarea, TextView, HoverCard } from "gpui-base";
 import { presets } from "./snooze-presets.js";
-import { shared } from "herdr";
 
+// A task's source as Markdown: each URL becomes a short link named for what it is (a Google Doc, a Gmail thread),
+// which opens in the browser. The rest stays plain text.
+const LINK_NAMES = [[/docs\.google\.com\/document/, "Google Doc"], [/docs\.google\.com\/spreadsheets/, "Google Sheet"],
+  [/docs\.google\.com\/presentation/, "Google Slides"], [/drive\.google\.com/, "Drive file"], [/mail\.google\.com/, "Gmail thread"],
+  [/chat\.google\.com/, "Google Chat"], [/calendar\.google\.com/, "Calendar event"], [/sharepoint\.com/, "SharePoint"]];
+const linkName = (url) => LINK_NAMES.find(([re]) => re.test(url))?.[1] ?? (url.match(/^https?:\/\/(?:www\.)?([^/]+)/)?.[1] ?? "Link");
+const plainMd = (x) => x.replace(/([\\`*_[\]<>#])/g, "\\$1");
+// The service's icon for a link (mods/chief-of-staff/icons, colored, so drawn with image()).
+const LINK_ICONS = [[/docs\.google\.com\/document/, "gdoc"], [/docs\.google\.com\/spreadsheets/, "gsheet"],
+  [/docs\.google\.com\/presentation/, "gslides"], [/drive\.google\.com/, "gdrive"], [/mail\.google\.com/, "gmail"],
+  [/chat\.google\.com/, "gchat"], [/calendar\.google\.com/, "gcal"]];
+export const linkIcon = (url) => `mods/chief-of-staff/icons/${LINK_ICONS.find(([re]) => re.test(url))?.[1] ?? "link"}.svg`;
+const URL_RE = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|https?:\/\/[^\s<>()"]+/g;
+const trimUrl = (u) => { while (/[.,;:!?'\]]$/.test(u)) u = u.slice(0, -1); return u; };
+// The links in a text, once each: [{ url, label }] (a Markdown link keeps its words; a bare URL gets its service's name).
+export function linksIn(text) {
+  const seen = new Map();
+  for (const m of String(text ?? "").matchAll(URL_RE)) {
+    const url = m[2] ?? trimUrl(m[0]);
+    if (!seen.has(url)) seen.set(url, { url, label: m[1] ?? linkName(url) });
+  }
+  return [...seen.values()];
+}
+// One link as a small chip: its service's icon and name; a click opens it in the browser.
+export function linkChip(t, l, id) {
+  return h_flex().id(id).h(22).px(6).gap(5).flex_none().items_center().rounded(6).cursor_pointer()
+    .bg(t.hover).hover((s) => s.bg(t.border)).on_click(() => exec("open", [l.url]))
+    .child(image(linkIcon(l.url)).w(13).h(13).flex_none())
+    .child(div().max_w(240).truncate().text_size(12).text_color(t.foreground).child(l.label));
+}
+// A row of chips for the links in a text (none: null).
+export function linkChips(t, text, id) {
+  const list = linksIn(text);
+  return list.length ? h_flex().flex_wrap().gap(6).children(list.map((l, i) => linkChip(t, l, `${id}-${i}`))) : null;
+}
+// A text with its links shown inline as chips, the words around them kept: a wrapping row of words and chips.
+export function linkedRow(t, text, id) {
+  const parts = [];
+  let last = 0, n = 0;
+  const words = (x) => x.split(/\s+/).filter(Boolean).forEach((w) => parts.push(div().flex_none().child(w)));
+  for (const m of String(text ?? "").matchAll(URL_RE)) {
+    const url = m[2] ?? trimUrl(m[0]);
+    words(String(text).slice(last, m.index));
+    parts.push(linkChip(t, { url, label: m[1] ?? linkName(url) }, `${id}-${n++}`));
+    last = m.index + (m[2] ? m[0].length : url.length);
+  }
+  words(String(text ?? "").slice(last));
+  return h_flex().w_full().min_w(0).flex_wrap().items_center().gap_x(4).gap_y(4).children(parts);
+}
+export function linked(text) {
+  const out = [];
+  let last = 0;
+  for (const m of String(text).matchAll(/https?:\/\/[^\s<>()"]+/g)) {
+    let url = m[0];
+    while (/[.,;:!?'\]]$/.test(url)) url = url.slice(0, -1);
+    out.push(plainMd(String(text).slice(last, m.index)), `[${linkName(url)}](${url})`);
+    last = m.index + url.length;
+  }
+  out.push(plainMd(String(text).slice(last)));
+  return out.join("");
+}
+
+import { shared, exec } from "herdr";
+
+// Snooze everywhere uses the alarm clock (the menus' own icon); waking, the alarm clock struck through.
+const ALARM = "mods/focus-menu/icons/alarm-clock.svg", ALARM_OFF = "mods/focus-menu/icons/alarm-clock-off.svg";
 const GROUPS = [["proposed", "Todo"], ["approved", "In Progress"], ["check", "To Review"], ["snoozed", "Snoozed"], ["closed", "Closed"]];
 // The Inbox's icons: waiting on you (hand), in progress (running), to check (check), snoozed (alarm clock), done (circle check).
 const ICON = {
@@ -74,8 +139,13 @@ export function tasksView(view, t, tasks, ui) {
     const g = groupOf(task), on = sel?.id === task.id;
     const due = task.due && !isNaN(new Date(task.due)) ? new Date(task.due) : null;
     const late = due && due < new Date() && !["closed"].includes(g);
-    return h_flex().id(`t-${task.id}`).h(34).mx(6).px(10).gap(10).items_center().rounded(6).cursor_pointer()
-      .when(on, (el) => el.bg(t.selected ?? t.hover))
+    return h_flex().id(`t-${task.id}`).relative().h(34).mx(6).px(10).gap(10).items_center().rounded(6).cursor_pointer()
+      // Selected: only the faint hover tint (about 4% black), not a solid gray block.
+      .when(on || view.ctx?.id === task.id, (el) => el.bg(t.hover))
+      // Right-click: Linear's row menu (Status, Claim, Snooze, Close), opened where the press was.
+      .on_mouse_down("right", (e, cx) => { cx.stop_propagation(); view.ctx = { id: task.id, x: Math.max(0, Math.round(e.local_position?.x ?? 40)) }; view.ctxSub = null; cx.notify(); })
+      .when(view.ctx?.id === task.id, (el) => el.child(Popup.new(`ctx-${task.id}`, div()).absolute().top(28).left(view.ctx.x).size(1)
+        .content(ctxMenu(view, t, task, ui))))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((_e, cx) => { view.taskSel = task.id; view.snoozing = null; cx.notify(); })
       .child(statusRing(t, task))
@@ -99,8 +169,11 @@ export function tasksView(view, t, tasks, ui) {
     const open = !view.folded.has(g), hot = `grp-${g}`;
     // As Linear's group header: a quiet band with the group's ring, its name and count; a click folds it.
     return v_flex().gap(1).pb(open ? 6 : 0)
-      .child(h_flex().id(hot).h(34).px(16).gap(9).items_center().cursor_pointer().bg(t.chrome ?? t.hover)
-        .text_size(13).font_weight(600).text_color(t.foreground).hover((s) => s.bg(t.hover))
+      // Linear's group header (measured): a band inset 6px from the list's edges, 36 high, 8px corners, the frame tone
+      // (#efeff0 on the #f9f9fa page), 13px medium.
+      // Made quiet on request: no band at all, just a muted label; a faint tint only on hover.
+      .child(h_flex().id(hot).h(30).mx(6).mt(8).px(10).gap(8).items_center().rounded(6).cursor_pointer()
+        .text_size(12.5).font_weight(500).text_color(t.muted).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => {
           if (open) view.folded.add(g); else view.folded.delete(g);
           localStorage.setItem("taskFold", JSON.stringify([...view.folded]));
@@ -114,19 +187,21 @@ export function tasksView(view, t, tasks, ui) {
       .when(open, (el) => el.child(div().h(4)).children(rows.map(row)));
   }).filter(Boolean);
 
-  const left = div().id("tasks-list").w(340).flex_none().h_full().overflow_y_scroll().border_r(1).border_color(t.border)
+  // Narrow windows: the list and the properties give way (down to their min widths) before anything is cut off.
+  const left = div().id("tasks-list").w(340).min_w(240).flex_shrink(1).h_full().overflow_y_scroll().border_r(1).border_color(t.border)
     .child(v_flex().pb(16)
       .when(!list.length, (el) => el.child(div().pt(16).px(4).text_color(t.muted).child("No tasks yet. The Chief proposes them after a round: from meetings, mail and agreements.")))
       .children(groups));
 
-  return h_flex().flex_1().h_full().items_start().child(left).child(detail(view, t, sel, ui));
+  // Inter, as Linear (installed with Homebrew: font-inter); the system font where it isn't there.
+  return h_flex().flex_1().min_w(0).w_full().h_full().items_start().overflow_hidden().font_family("Inter").child(left).child(detail(view, t, sel, ui));
 }
 
 function detail(view, t, task, ui) {
   if (!task) return div().flex_1();
   // As Linear's issue view: the task on the left, its properties in a column on the right.
   const box = div().id("task-detail").flex_1().min_w(0).h_full().overflow_y_scroll();
-  return h_flex().flex_1().min_w(0).h_full().items_start()
+  return h_flex().flex_1().min_w(0).h_full().items_start().overflow_hidden()
     .child(detailMain(view, t, task, ui, box))
     .child(propsPanel(view, t, task, ui));
 }
@@ -147,17 +222,18 @@ function detailMain(view, t, task, ui, box) {
   // As Linear's issue view: a quiet bar with the status, id and title; then the title big, the description, the
   // task's own blocks, and Activity (what happened, the conversation, one box to write in).
   const st = STATUS.find(([p]) => p === task.phase) ?? STATUS[0];
-  const bar = h_flex().h(44).flex_none().px(20).gap(10).items_center().border_b(1).border_color(t.border)
-    .child(div().size(10).flex_none().rounded(5).border(2).border_color(st[2]))
-    .child(div().flex_none().text_size(12.5).text_color(t.dim).child(task.id ?? ""))
-    .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_weight(600).text_color(t.foreground).child(task.title ?? ""))
-    .child(refreshBtn(t, task, ui))
-    .child(moreMenu(view, t, task));
-  return v_flex().flex_1().min_w(0).h_full().child(bar).child(box.child(v_flex().relative().px(48).pt(32).pb(40).gap(16).max_w(task.changes?.length || Array.isArray(task.proposed_change?.after) ? 1200 : 820)
+  return v_flex().flex_1().min_w(0).h_full().child(box.child(v_flex().relative().px(64).pt(44).pb(48).gap(20).max_w(task.changes?.length || Array.isArray(task.proposed_change?.after) ? 1200 : 860)
     .when(Boolean(note), (el) => el.child(div().text_size(12).font_weight(600).text_color(task.phase === "attention" ? t.blocked : t.muted).child(note)))
-    .child(div().text_size(24).font_weight(700).text_color(t.foreground).child(task.title ?? ""))
+    // The title renames in place: click it, type, Enter or click away saves; Escape keeps the old one.
+    .child(view.titleEdit === task.id
+      ? div().on_key_down((e, cx) => { if (e.keystroke === "escape") { view.titleEdit = null; cx.notify(); } })
+        .child(Input.new(view.titleInput).w_full().text_size(22).font_weight(600).text_color(t.foreground).rounded(8).border(1).border_color(t.accent).bg(t.background))
+      : div().id(`title-${task.id}`).ml(-8).px(8).py(2).rounded(8).cursor_text().hover((s) => s.bg(t.hover)).tooltip("Click to rename")
+        .text_size(24).line_height("32px").font_weight(600).text_color(t.foreground)
+        .on_click((_e, cx) => { view.titleEdit = task.id; view.titleInput.set_value(task.title ?? ""); cx.timer.after(16, () => view.titleInput.focus()); cx.notify(); })
+        .child(task.title ?? ""))
     .when(view.metaFor === task.id, (el) => el.child(metaBox(view, t, task, ui)))
-    .when(Boolean(task.why), (el) => el.child(div().mt(-6).text_size(15).line_height("24px").text_color(t.muted).child(task.why)))
+    .when(Boolean(task.why), (el) => el.child(div().text_size(15).line_height("24px").text_color(t.foreground).child(task.why)))
     .when(Boolean(task.proposed_change), (el) => el.child(proposedBox(t, task, ui)))
     .when(Boolean(task.changes?.length), (el) => el.child(changesBox(t, task, task.changes, task.proposed_change ? "Current changes" : null)))
     .when(task.phase !== "proposed" || Boolean(task.claimed_by), (el) => el.child(claimBlock(view, t, task, ui)))
@@ -165,17 +241,7 @@ function detailMain(view, t, task, ui, box) {
       .child(v_flex().gap(4).px(12).py(9).bg(t.chrome ?? t.hover).border_b(1).border_color(t.border)
         .child(field("To", mail.to)).when(Boolean(mail.cc), (el) => el.child(field("Cc", mail.cc))).child(field("Subject", mail.subject)))
       .child(div().p(12).text_size(13).line_height("20px").text_color(t.foreground).child(mail.body ?? ""))))
-    .when(Boolean(task.things), (el) => el.child(thingsBox(view, t, task, ui)))
-    .when(g === "snoozed", (el) => el.child(h_flex().gap(6).child(ui.button(t, `wake-${task.id}`, "Wake now", true, (_e, cx) => ui.wake(task, cx)))))
-    // While the claiming agent works, its buttons wait (greyed, not clickable); Snooze stays, it's only metadata.
-    .when(acts.length > 0, (el) => el.child(h_flex().gap(6).flex_wrap().items_center()
-      .children(acts.map((a, i) => a.do === "later" ? snoozeDrop(view, t, task, ui)
-        : busy ? offButton(t, a.label ?? a.do, i === 0)
-        : /^approve-task /.test(a.text ?? "") && claimer?.state !== "live" ? approveMenu(view, t, task, a, ui)
-        : a.do === "edit" ? editDrop(view, t, task, ui)
-        : ui.button(t, `ta-${task.id}-${i}`, a.label ?? a.do, i === 0, (_e, cx) => ui.act(task, a, cx))))
-      .when(claimer?.state === "live", (el) => el.child(div().pl(4).text_size(12).text_color(t.dim)
-        .child(busy ? `${ui.agentName(claimer)} is working on it; actions open when it's done` : `Goes to ${ui.agentName(claimer)}`)))))
+    .when(Boolean(actionRow(view, t, task, ui)), (el) => el.child(div().pt(4).child(actionRow(view, t, task, ui))))
     .when(Boolean(menu), (el) => el.child(menu))
     .child(activity(t, task, ui))
     ));
@@ -240,6 +306,47 @@ function claimBlock(view, t, task, ui) {
 }
 
 // A floating menu: Popover draws its content above everything, anchored to the trigger, so nothing shifts.
+// The task list's right-click menu, as Linear's: Status, Claim and Snooze open a list beside the menu on hover;
+// Close closes at once. A press outside closes the menu.
+function ctxMenu(view, t, task, ui) {
+  const done = (cx) => { view.ctx = null; view.ctxSub = null; cx.notify(); };
+  const row = (id, left, label, right, onClick) => h_flex().id(id).h(30).px(8).gap(10).rounded(6).items_center().cursor_pointer()
+    .text_size(13).text_color(t.foreground).hover((s) => s.bg(t.hover))
+    .child(h_flex().w(16).flex_none().justify_center().child(left)).child(div().flex_1().min_w(0).truncate().child(label))
+    .when(right != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(right)))
+    .on_click((_e, cx) => onClick?.(cx));
+  const sub = (key, glyph, label) => row(`ctx-${key}-${task.id}`, typeof glyph === "string" ? div().text_size(12).text_color(t.muted).child(glyph) : glyph, label, "▸", null)
+    .when(view.ctxSub === key, (el) => el.bg(t.hover))
+    .on_hover((h, cx) => { if (h && view.ctxSub !== key) { view.ctxSub = key; cx.notify(); } });
+  const box = (w) => v_flex().w(w).p(4).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.background).shadow_lg();
+  const check = (on) => on ? "✓" : "";
+  let side = null;
+  if (view.ctxSub === "status") side = box(200).children(STATUS.map(([p, label, c]) =>
+    row(`ctx-st-${task.id}-${p}`, div().size(9).rounded(5).bg(c), label, check(p === task.phase), (cx) => { done(cx); ui.setProp(task, "phase", p, cx); })));
+  if (view.ctxSub === "claim") {
+    const list = byActivity(ui.agents());
+    side = box(260).id(`ctx-claim-list-${task.id}`).max_h(320).overflow_y_scroll()
+      .when(Boolean(task.claimed_by), (el) => el.child(row(`ctx-unclaim-${task.id}`, div().text_size(12).text_color(t.muted).child("×"),
+        `Unclaim ${ui.agentName(ui.findAgent(task.claimed_by)) ?? task.claimed_name ?? ""}`, null, (cx) => { done(cx); ui.link(task, null, cx); })))
+      .when(!list.length, (el) => el.child(div().px(8).py(6).text_size(12.5).text_color(t.muted).child("No agents running.")))
+      .children(list.map((a) => { const [, c] = look(t, ui, a);
+        return row(`ctx-cl-${task.id}-${a.address}`, div().size(7).rounded(4).bg(c), ui.agentName(a), check(a.address === task.claimed_by),
+          (cx) => { done(cx); ui.link(task, a, cx); }); }));
+  }
+  if (view.ctxSub === "snooze") side = box(220).children([
+    ...presets(Date.now()).map((p, i) => row(`ctx-sz-${task.id}-${i}`, div(), p.label, p.when ?? "", (cx) => { done(cx); ui.snooze(task, p.at, cx); })),
+    ...(snoozedNow(task) ? [row(`ctx-wake-${task.id}`, svg(ALARM_OFF).size(14).text_color(t.muted), "Wake now", null, (cx) => { done(cx); ui.wake(task, cx); })] : [])]);
+  return h_flex().items_start().gap(4).on_mouse_down_out((_e, cx) => done(cx))
+    .child(box(210)
+      .child(sub("status", "◐", "Status"))
+      .child(sub("claim", "⌁", "Claim for an agent"))
+      .child(sub("snooze", svg(ALARM).size(14).text_color(t.muted), "Snooze"))
+      .child(div().mx(4).my(4).h(1).bg(t.border))
+      .child(row(`ctx-close-${task.id}`, div().text_size(12).text_color(t.muted).child("✓"), "Close", null,
+        (cx) => { done(cx); ui.setProp(task, "phase", "checked", cx); })))
+    .when(Boolean(side), (el) => el.child(side));
+}
+
 function floating(view, key, anchor, trigger, content, onOpen) {
   const open = view.popFor === key;
   return Popover.new(`pop-${key}`).anchor(anchor).open(open).track_focus(view.popKeys)
@@ -297,17 +404,17 @@ function checkedLine(task, ui) {
 }
 function refreshBtn(t, task, ui) {
   const busy = checking(task);
-  return h_flex().id(`refresh-${task.id}`).flex_none().h(28).px(9).gap(5).rounded(7).items_center().cursor_pointer()
-    .text_size(12.5).font_weight(600).border(1).border_color(t.border).text_color(busy ? t.dim : t.muted).hover((s) => s.bg(t.hover))
-    .on_click((_e, cx) => { if (!busy) ui.refreshTask(task, cx); })
-    .child(div().text_size(14).child("↻")).child(busy ? "Checking" : "Refresh");
+  return div().id(`refresh-${task.id}`).flex_none().size(24).rounded(6).flex().items_center().justify_center().cursor_pointer()
+    .text_size(14).text_color(busy ? t.dim : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .tooltip(busy ? "Checking if it's up to date…" : "Ask the Chief to check if this is up to date")
+    .on_click((_e, cx) => { if (!busy) ui.refreshTask(task, cx); }).child(busy ? "…" : "↻");
 }
 
 // The ··· button and its menu. One entry for now: Meta feedback.
 function moreMenu(view, t, task) {
   return floating(view, `more-${task.id}`, "top_right",
-    (open) => div().id(`more-${task.id}`).flex_none().w(30).h(28).rounded(7).flex().items_center().justify_center().cursor_pointer()
-      .text_size(15).font_weight(700).text_color(t.muted).border(1).border_color(open ? t.accent : t.border).hover((s) => s.bg(t.hover)).child("···"),
+    (open) => div().id(`more-${task.id}`).flex_none().size(24).rounded(6).flex().items_center().justify_center().cursor_pointer()
+      .text_size(13).font_weight(700).text_color(t.muted).when(open, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover).text_color(t.foreground)).child("···"),
     () => panel(t, 260).max_h(420).id(`more-list-${task.id}`).overflow_y_scroll()
       .child(item(t, `meta-${task.id}`, (_e, cx) => { view.popFor = null; view.metaFor = task.id; cx.timer.after(16, () => view.metaInput.focus()); cx.notify(); })
         .child(div().text_size(13).font_weight(600).text_color(t.foreground).child("Meta feedback"))
@@ -356,9 +463,11 @@ function approveMenu(view, t, task, a, ui) {
     .child(div().text_size(13).font_weight(600).text_color(t.foreground).child(title))
     .child(div().text_size(11.5).text_color(t.dim).child(sub));
   return floating(view, `approve-${task.id}`, "top_left",
-    (open) => h_flex().id(`approve-${task.id}`).h(28).px(10).gap(6).rounded(7).items_center().cursor_pointer().text_size(12.5).font_weight(600)
-      .bg(t.solid ?? t.foreground).text_color(t.solid_foreground ?? t.background)
-      .child(a.label ?? "Approve").child(div().text_size(10).opacity(0.7).child(open ? "▴" : "▾")),
+    (open) => h_flex().id(`approve-${task.id}`).h(PILL_H).pl(10).rounded(PILL_H / 2).items_center().cursor_pointer().border(1).border_color(open ? t.muted : t.border)
+      .text_size(12.5).font_weight(500).text_color(t.foreground).hover((s) => s.bg(t.hover)).when(open, (el) => el.bg(t.hover))
+      .child(h_flex().gap(6).items_center().pr(8).child(div().text_size(11.5).text_color(t.muted).child("▷")).child(a.label ?? "Approve"))
+      .child(div().w(1).h(PILL_H - 12).bg(t.border))
+      .child(div().px(7).text_size(10).text_color(t.muted).child(open ? "▴" : "▾")),
     () => {
       const list = byActivity(ui.agents());
       return v_flex().w(300).mt(4).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.background).shadow_lg().overflow_hidden()
@@ -469,10 +578,10 @@ function editDrop(view, t, task, ui) {
 // Snooze: a floating menu with the same times as the agents' Snooze menu in the Inbox. Written to state.json at once.
 function snoozeDrop(view, t, task, ui) {
   return floating(view, `snooze-${task.id}`, "top_left",
-    (open) => h_flex().id(`snooze-${task.id}`).h(28).px(10).gap(6).rounded(7).items_center().cursor_pointer().text_size(12.5).font_weight(600)
-      .border(1).border_color(open ? t.muted : t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
-      .child(svg("mods/focus-inbox/icons/ph/alarm.svg").size(14).text_color(t.muted))
-      .child("Snooze").child(div().text_size(10).text_color(t.dim).child(open ? "▴" : "▾")),
+    (open) => h_flex().id(`snooze-${task.id}`).h(PILL_H).px(10).gap(6).rounded(PILL_H / 2).items_center().cursor_pointer().text_size(12.5).font_weight(500)
+      .border(1).border_color(open ? t.muted : t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)).when(open, (el) => el.bg(t.hover))
+      .child(svg(ALARM).size(13).text_color(t.muted))
+      .child("Snooze").child(div().text_size(10).text_color(t.muted).child(open ? "▴" : "▾")),
     () => v_flex().min_w(200).mt(4).p(4).rounded(8).bg(t.popover ?? t.background).border(1).border_color(t.border).shadow_lg().text_size(13)
       .children(presets(Date.now()).map((p, i) => h_flex().id(`sz-${task.id}-${i}`).gap(16).px(8).py(6).rounded(6).items_center().cursor_pointer()
         .hover((s) => s.bg(t.hover))
@@ -485,39 +594,51 @@ function snoozeDrop(view, t, task, ui) {
 // it; or send a comment and the Chief rewrites the suggestion. Leaving it alone is fine.
 const OP = { "add-todo": "New to-do", "add-project": "New project", "link-project": "Link project" };
 function thingsBox(view, t, task, ui) {
-  const x = task.things ?? {}, st = x.status ?? "suggested", on = Boolean(x.opt_in) || st === "added";
-  const where = [x.area, x.project].filter(Boolean).join(" › ");
-  const meta = [x.when && `When: ${x.when}`, x.deadline && `Deadline: ${x.deadline}`, (x.tags ?? []).length && `Tags: ${x.tags.join(", ")}`].filter(Boolean).join(" · ");
-  const status = st === "added" ? (x.added_as ? `Added: ${x.added_as}` : "Added to Things") : st === "sending" ? "Adding to Things…" : x.opt_in ? "Added to Things when you submit the task"
-    : st === "editing" ? "The Chief is updating the suggestion…" : st === "failed" ? (x.error || "Couldn't add it") : null;
+  // One quiet row, like a property: a box (green ticked once it's in Things), the to-do's title, and Create beside
+  // it. Resting on the row shows the details in a hover card. No suggestion yet: a row that asks the Chief for one.
+  const x = task.things ?? {}, st = x.status ?? "suggested", added = st === "added";
   const editing = view.thingsEdit === task.id;
-  return v_flex().rounded(10).border(1).border_color(on ? t.accent : t.border)
-    .child(h_flex().id(`things-${task.id}`).gap(10).px(12).py(9).items_start()
-      .when(st !== "added", (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => ui.thingsOptIn(task, cx)))
-      .child(div().mt(1).w(16).h(16).rounded(4).flex_none().flex().items_center().justify_center().border(1)
-        .border_color(on ? t.accent : t.muted).bg(on ? t.accent : "#00000000").text_size(11).font_weight(800).text_color(t.background).child(on ? "✓" : ""))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(h_flex().gap(6).items_center()
-          .child(div().text_size(11.5).font_weight(650).text_color(t.dim).child(`Things · ${OP[x.op] ?? "New to-do"}`))
-          .when(Boolean(where), (el) => el.child(div().text_size(11.5).text_color(t.dim).truncate().child(`in ${where}`))))
-        .child(div().text_size(13.5).font_weight(600).text_color(t.foreground).child(x.title ?? task.title ?? ""))
-        .when(Boolean(meta), (el) => el.child(div().text_size(12).text_color(t.muted).child(meta)))
-        .when(Boolean(x.notes), (el) => el.child(div().text_size(12).line_height("18px").text_color(t.muted).child(x.notes)))
-        .when((x.checklist ?? []).length > 0, (el) => el.child(v_flex().gap(1).children(x.checklist.map((c) => div().text_size(12).text_color(t.muted).child(`☐ ${c}`)))))
-        .when((x.todos ?? []).length > 0, (el) => el.child(v_flex().gap(1).children(x.todos.map((c) => div().text_size(12).text_color(t.muted).child(`○ ${c}`)))))
-        .when(Boolean(status), (el) => el.child(div().pt(2).text_size(12).font_weight(600).text_color(st === "failed" ? t.blocked : st === "added" ? t.done : t.accent).child(status))))
-      .when(st !== "added", (el) => el.child(div().id(`things-edit-${task.id}`).flex_none().px(6).cursor_pointer().text_size(12).text_color(t.muted)
-        .hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => { view.thingsEdit = editing ? null : task.id; if (!editing) cx.timer.after(16, () => view.thingsInput.focus()); cx.notify(); })
-        .child(editing ? "Cancel" : "Edit"))))
-    // Footer: send the Things part now, without waiting for the task's submission.
-    .when(st !== "added" && st !== "sending" && !editing, (el) => el.child(h_flex().id(`things-now-${task.id}`).px(12).py(7).gap(6).items_center().cursor_pointer()
-      .rounded_b(10).border_t(1).border_color(t.border).bg(t.chrome ?? t.hover).hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => ui.thingsNow(task, cx))
-      .child(div().flex_1().text_size(12).text_color(t.muted).child("Send now to the Chief"))
-      .child(div().flex_none().text_size(12).text_color(t.dim).child("↗"))))
-    .when(editing, (el) => el.child(h_flex().gap(6).px(12).py(8).items_center().border_t(1).border_color(t.border).bg(t.chrome ?? t.hover)
-      .child(div().flex_1().child(Input.new(view.thingsInput).h(30).rounded(7).border(1).border_color(t.border).bg(t.input ?? t.background).text_size(12.5).text_color(t.foreground)))
+  if (!task.things) return h_flex().id(`things-ask-${task.id}`).h(32).ml(-8).px(8).gap(10).rounded(6).items_center().cursor_pointer()
+    .text_size(14).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => ui.thingsRequest(task, cx))
+    .child(h_flex().w(18).flex_none().justify_center().text_size(13).child("☐")).child("Suggest a Things to-do");
+  if (st === "editing" && !x.title) return div().h(32).flex().items_center().text_size(13).text_color(t.muted).child("The Chief is writing a suggestion…");
+  const where = [x.area, x.project].filter(Boolean).join(" › ");
+  const meta = [x.when && `When ${x.when}`, x.deadline && `Due ${x.deadline}`, (x.tags ?? []).length && x.tags.join(", ")].filter(Boolean).join(" · ");
+  const status = added ? (x.completed || task.phase === "closed" || task.phase === "done" ? "Done in Things" : x.canceled || x.cancelled || task.phase === "rejected" ? "Cancelled" : x.added_as ? `In Things: ${x.added_as}` : "In Things") : st === "sending" ? "Adding to Things…"
+    : st === "editing" ? "The Chief is updating the suggestion…" : st === "failed" ? (x.error || "Couldn't add it") : "Suggested, not in Things yet";
+  // The box says where the to-do stands: open in Things (empty box), finished (green tick), cancelled (dim box, the
+  // title struck through), or not in Things yet, a request still open (a question mark).
+  const done = added && (x.completed || task.phase === "closed" || task.phase === "done");
+  const cancelled = added && !done && (x.canceled || x.cancelled || task.phase === "rejected");
+  const asking = !added;
+  const box = div().size(14).flex_none().rounded(4).border(1.5)
+    .border_color(done ? t.done : cancelled ? t.dim : asking ? t.accent : t.muted).bg(done ? t.done : "#00000000")
+    .flex().items_center().justify_center().text_size(asking ? 10 : 9).font_weight(800)
+    .text_color(done ? t.background : t.accent).child(done ? "✓" : asking ? "?" : "");
+  const card = v_flex().w(300).p(14).gap(6).rounded(10).border(1).border_color(t.border).bg(t.popover ?? t.background).shadow_lg()
+    .child(div().text_size(11.5).text_color(t.dim).child(`Things · ${OP[x.op] ?? "New to-do"}${where ? ` in ${where}` : ""}`))
+    .child(div().text_size(13.5).font_weight(600).text_color(t.foreground).child(x.title ?? task.title ?? ""))
+    .when(Boolean(meta), (el) => el.child(div().text_size(12).text_color(t.muted).child(meta)))
+    .when(Boolean(x.notes), (el) => el.child(div().text_size(12).line_height("18px").text_color(t.muted).child(String(x.notes).slice(0, 280))))
+    .when((x.checklist ?? []).length > 0, (el) => el.child(v_flex().gap(1).children(x.checklist.slice(0, 6).map((c) => div().text_size(12).text_color(t.muted).child(`☐ ${c}`)))))
+    .when((x.todos ?? []).length > 0, (el) => el.child(v_flex().gap(1).children(x.todos.slice(0, 6).map((c) => div().text_size(12).text_color(t.muted).child(`○ ${c}`)))))
+    .child(div().pt(2).text_size(12).text_color(st === "failed" ? t.blocked : added ? t.done : t.dim).child(status))
+    .when(!added && st !== "sending", (el) => el.child(div().id(`things-edit-${task.id}`).pt(2).text_size(12).text_color(t.muted).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => { view.thingsEdit = editing ? null : task.id; if (!editing) cx.timer.after(16, () => view.thingsInput.focus()); cx.notify(); })
+      .child(editing ? "Cancel change" : "Ask the Chief to change it…")));
+  const row = h_flex().id(`things-row-${task.id}`).h(32).ml(-8).px(8).gap(10).rounded(6).items_center().text_size(14).hover((s) => s.bg(t.hover))
+    .child(h_flex().w(18).flex_none().justify_center().child(box))
+    .child(div().flex_1().min_w(0).truncate().text_color(cancelled ? t.dim : added ? t.foreground : t.muted).when(cancelled, (el) => el.line_through())
+      .child(x.title ?? task.title ?? ""))
+    .when(!added && st !== "sending", (el) => el.child(div().id(`things-now-${task.id}`).flex_none().h(22).px(9).rounded(11).border(1).border_color(t.border)
+      .flex().items_center().cursor_pointer().text_size(12).text_color(t.foreground).hover((s) => s.bg(t.hover))
+      .tooltip("Create it in Things now").on_click((_e, cx) => { cx.stop_propagation(); ui.thingsNow(task, cx); }).child("Create")))
+    .when(st === "sending", (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("Adding…")));
+  return v_flex().gap(6)
+    .child(HoverCard.new(`things-hc-${task.id}`).open_delay(350).close_delay(150).trigger(row).content(card))
+    .when(editing, (el) => el.child(h_flex().gap(6).items_center()
+      .child(div().flex_1().child(Input.new(view.thingsInput).h(28).rounded(7).border(1).border_color(t.border).bg(t.input ?? t.background).text_size(12.5).text_color(t.foreground)))
       .child(ui.button(t, `things-send-${task.id}`, "Send", true, (_e, cx) => ui.thingsEdit(task, cx)))));
 }
 
@@ -545,6 +666,40 @@ function dueChoices() {
   return [["Today", at(0, 17)], ["Tomorrow", at(1, 17)], ["Friday", at(toFri, 17)], ["Next Monday", at(toMon, 9)], ["In two weeks", at(14, 17)]];
 }
 
+// The task's actions as Linear's top-of-sidebar buttons: round outlined pills, the main one (Start) with its menu
+// behind a divided chevron, Snooze beside it. While the claiming agent works, its buttons wait (greyed).
+const PILL_H = 28;
+function pillBtn(t, id, label, onClick, opts = {}) {
+  return h_flex().id(id).h(PILL_H).px(10).gap(6).rounded(PILL_H / 2).items_center().border(1).border_color(t.border)
+    .text_size(12.5).font_weight(500).text_color(opts.off ? t.dim : t.foreground)
+    .when(!opts.off, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+    .when(Boolean(opts.svg), (el) => el.child(svg(opts.svg).size(13).flex_none().text_color(t.muted)))
+    .when(Boolean(opts.icon), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(opts.icon))).child(label);
+}
+function actionRow(view, t, task, ui) {
+  const g = groupOf(task);
+  if (g === "snoozed") return h_flex().gap(8).flex_wrap().child(pillBtn(t, `wake-${task.id}`, "Wake now", (_e, cx) => ui.wake(task, cx), { svg: ALARM_OFF }));
+  let acts = task.actions?.length ? task.actions : defaultActions(task);
+  if (task.phase === "proposed" && task.actions?.length && !acts.some((a) => /^(done|close)-task /.test(a.text ?? ""))) acts = [...acts, CLOSE(task.id)];
+  acts = acts.filter((a) => a.do !== "edit" && a.do !== "reject" && !/^(reject|edit)-task /.test(a.text ?? "") && !/^(reject|edit)$/i.test(a.label ?? ""))
+    .map((a) => (/^approve-task /.test(a.text ?? "") ? { ...a, label: String(a.label ?? "Approve").replace(/^approve/i, "Start") } : a));
+  if (!acts.length) return null;
+  const claimer = ui.findAgent(task.claimed_by), busy = claimer?.state === "live" && claimer.status === "working";
+  // Start first, Snooze right after it, the rest behind.
+  const main = acts.filter((a) => /^approve-task /.test(a.text ?? "")), later = acts.filter((a) => a.do === "later");
+  const rest = acts.filter((a) => !main.includes(a) && !later.includes(a));
+  const btn = (a, i) => busy ? pillBtn(t, `ta-${task.id}-${i}`, a.label ?? a.do, null, { off: true })
+    : /^approve-task /.test(a.text ?? "") && claimer?.state !== "live" ? approveMenu(view, t, task, a, ui)
+    : pillBtn(t, `ta-${task.id}-${i}`, a.label ?? a.do, (_e, cx) => ui.act(task, a, cx), { icon: /^approve-task /.test(a.text ?? "") ? "▷" : null });
+  return v_flex().gap(8)
+    .child(h_flex().gap(8).flex_wrap().items_center()
+      .children(main.map((a) => btn(a, acts.indexOf(a))))
+      .child(snoozeDrop(view, t, task, ui))
+      .children(rest.map((a) => btn(a, acts.indexOf(a)))))
+    .when(claimer?.state === "live", (el) => el.child(div().text_size(12.5).text_color(t.dim)
+      .child(busy ? `${ui.agentName(claimer)} is working on it; actions open when it's done` : `Goes to ${ui.agentName(claimer)}`)));
+}
+
 function propsPanel(view, t, task, ui) {
   const all = ui.allTasks();
   const st = STATUS.find(([p]) => p === task.phase) ?? STATUS[0];
@@ -555,51 +710,67 @@ function propsPanel(view, t, task, ui) {
   const set = (field, value) => (_e, cx) => { view.popFor = null; ui.setProp(task, field, value, cx); };
   const dot = (c) => div().size(9).flex_none().rounded(5).bg(c);
   const mark = (txt, c) => div().w(16).flex_none().text_size(11).font_weight(700).text_color(c ?? t.muted).child(txt);
-  // One property: a label, and its value as a quiet button that opens a menu of choices.
-  const row = (label, key, value, choices) => h_flex().min_h(32).items_center().gap(8)
-    .child(div().w(76).flex_none().text_size(12.5).text_color(t.dim).child(label))
-    .child(choices ? floating(view, `prop-${key}-${task.id}`, "top_left",
-      (open) => h_flex().id(`prop-${key}-${task.id}`).flex_1().min_w(0).h(28).px(8).gap(7).rounded(6).items_center().cursor_pointer()
-        .text_size(13).text_color(t.foreground).when(open, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover)).child(value),
-      () => panel(t, 220).max_h(320).overflow_y_scroll().children(choices))
-      : h_flex().flex_1().min_w(0).px(8).gap(7).items_center().text_size(13).text_color(t.foreground).child(value));
+  // Laid out as Linear's issue sidebar: no label column; each property is an icon and its value in one quiet row
+  // (an empty one reads "Set priority" in gray), grouped under small gray section titles with air between them,
+  // no lines. A row with choices is a button that opens its menu.
+  const icon = (child) => h_flex().w(18).h(18).flex_none().items_center().justify_center().child(child);
+  const glyph = (txt, c, size) => div().text_size(size ?? 13).text_color(c ?? t.muted).child(txt);
+  const ring = (c) => div().size(13).rounded(7).border(2).border_color(c);
+  const initial = (name) => div().size(17).rounded(9).bg(t.selected).flex().items_center().justify_center()
+    .text_size(9.5).font_weight(600).text_color(t.foreground).child(String(name).trim().charAt(0).toUpperCase());
+  const val = (v, empty) => div().min_w(0).truncate().text_color(empty ? t.muted : t.foreground).child(v);
+  const row = (key, ic, value, choices) => {
+    const body = (open) => h_flex().id(`prop-${key}-${task.id}`).w_full().min_w(0).h(32).ml(-8).px(8).gap(10).rounded(6).items_center()
+      .text_size(14).when(Boolean(choices), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .when(Boolean(open), (el) => el.bg(t.hover)).child(icon(ic)).child(value);
+    return choices ? floating(view, `prop-${key}-${task.id}`, "top_left", body, () => panel(t, 220).max_h(320).overflow_y_scroll().children(choices)) : body(false);
+  };
+  const title = (txt) => div().pb(10).text_size(13).font_weight(500).text_color(t.muted).child(txt);
+  const section = (txt) => v_flex().mt(36).gap(2).child(title(txt));
   const choice = (id, left, label, on, click) => item(t, id, click).child(h_flex().gap(8).items_center()
     .child(left).child(div().flex_1().text_size(13).text_color(t.foreground).child(label))
     .when(on, (el) => el.child(div().text_size(12).text_color(t.muted).child("✓"))));
-  const text = (v, dim) => div().min_w(0).truncate().text_color(dim ? t.dim : t.foreground).child(v);
+  const chip = (label, c) => h_flex().h(28).px(10).gap(7).rounded(14).border(1).border_color(t.border).items_center()
+    .text_size(13.5).text_color(t.foreground).child(dot(c)).child(label);
+  const urgent = pr[0] === "urgent" ? "#eb5757" : null;
+  const snoozed = snoozedNow(task);
 
-  return v_flex().id(`props-${task.id}`).w(280).flex_none().h_full().overflow_y_scroll().border_l(1).border_color(t.border).px(16).py(18).gap(2)
-    .child(div().pb(8).text_size(12).font_weight(650).text_color(t.dim).child("Properties"))
-    .child(row("Status", "status", h_flex().gap(7).items_center().child(dot(st[2])).child(text(st[1])),
+  return v_flex().id(`props-${task.id}`).w(340).min_w(240).flex_shrink(1).h_full().overflow_y_scroll().px(28).pt(32).pb(28)
+    .child(h_flex().pb(10).gap(2).items_center()
+      .child(div().flex_1().text_size(13).font_weight(500).text_color(t.muted).child("Properties"))
+      .child(refreshBtn(t, task, ui)).child(moreMenu(view, t, task)))
+    .child(row("status", ring(st[2]), val(st[1]),
       STATUS.map(([p, label, c]) => choice(`st-${task.id}-${p}`, dot(c), label, p === task.phase, set("phase", p)))))
-    .child(row("Priority", "priority", h_flex().gap(7).items_center().child(mark(pr[2], pr[0] === "urgent" ? "#dc2626" : null)).child(text(pr[1], !pr[0])),
-      PRIORITY.map(([p, label, m]) => choice(`pr-${task.id}-${p}`, mark(m, p === "urgent" ? "#dc2626" : null), label, p === (task.priority ?? null), set("priority", p)))))
-    .child(row("Project", "project", text(task.project || "No project", !task.project),
-      [...projects.map((p, i) => choice(`pj-${task.id}-${i}`, mark("▣"), p, p === task.project, set("project", p))),
-        choice(`pj-${task.id}-none`, mark("—"), "No project", !task.project, set("project", null))]))
-    .child(row("Owner", "owner", text(task.owner || "No owner", !task.owner),
+    .child(row("priority", glyph(pr[0] ? pr[2] : "---", urgent ?? (pr[0] ? t.foreground : t.muted), 12), val(pr[0] ? pr[1] : "Set priority", !pr[0]),
+      PRIORITY.map(([p, label, m]) => choice(`pr-${task.id}-${p}`, mark(m, p === "urgent" ? "#eb5757" : null), label, p === (task.priority ?? null), set("priority", p)))))
+    .child(row("owner", task.owner ? initial(task.owner) : glyph("◌", t.muted, 15), val(task.owner || "Set owner", !task.owner),
       owners.map((o, i) => choice(`ow-${task.id}-${i}`, mark("●"), o, o === task.owner, set("owner", o)))))
-    .child(row("Due", "due", text(task.due ? when(task.due) : "No due date", !task.due),
+    .child(row("due", glyph("◷", task.due ? t.foreground : t.muted, 14), val(task.due ? when(task.due) : "Set due date", !task.due),
       [...dueChoices().map(([label, d], i) => item(t, `du-${task.id}-${i}`, set("due", stamp(d))).child(h_flex().gap(12)
         .child(div().flex_1().text_size(13).text_color(t.foreground).child(label)).child(div().text_size(12).text_color(t.dim).child(when(d))))),
         choice(`du-${task.id}-none`, mark("—"), "No due date", !task.due, set("due", null))]))
-    .child(row("Snoozed", "snooze", text(snoozedNow(task) ? `Until ${when(task.snoozed_until)}` : "Not snoozed", !snoozedNow(task)),
+    .child(row("snooze", svg(ALARM).size(15).text_color(snoozed ? t.foreground : t.muted), val(snoozed ? `Snoozed until ${when(task.snoozed_until)}` : "Snooze", !snoozed),
       [...presets(Date.now()).map((p, i) => item(t, `sp-${task.id}-${i}`, (_e, cx) => { view.popFor = null; ui.snooze(task, p.at, cx); })
         .child(h_flex().gap(12).child(div().flex_1().text_size(13).text_color(t.foreground).child(p.label)).child(div().text_size(12).text_color(t.dim).child(p.when ?? "")))),
-        ...(snoozedNow(task) ? [item(t, `sp-${task.id}-wake`, (_e, cx) => { view.popFor = null; ui.wake(task, cx); }).child(div().text_size(13).text_color(t.foreground).child("Wake now"))] : [])]))
-    .child(row("Claimed by", "claimed", k || task.claimed_by
-      ? h_flex().id(`pc-${task.id}`).gap(6).items_center().cursor_pointer().on_click(() => ui.openAgent(task.claimed_by))
-        .child(text(k ? ui.agentName(k) : (task.claimed_name ?? "Gone"))).child(div().text_size(11).text_color(t.dim).child("↗"))
-      : text("Nobody", true), null))
-    .child(row("Kind", "kind", text(KINDS[task.kind] ?? task.kind ?? "—"), null))
-    .when(Boolean(task.source), (el) => el.child(v_flex().pt(10).gap(4)
-      .child(div().text_size(12.5).text_color(t.dim).child("Source"))
-      .child(div().text_size(12).line_height("18px").text_color(t.muted).child(task.source))))
-    .when(Boolean(task.related?.length), (el) => el.child(v_flex().pt(10).gap(4)
-      .child(div().text_size(12.5).text_color(t.dim).child("Related"))
+        ...(snoozed ? [item(t, `sp-${task.id}-wake`, (_e, cx) => { view.popFor = null; ui.wake(task, cx); }).child(div().text_size(13).text_color(t.foreground).child("Wake now"))] : [])]))
+    .child(k || task.claimed_by
+      ? div().id(`pc-${task.id}`).cursor_pointer().on_click(() => ui.openAgent(task.claimed_by))
+        .child(row("claimed", glyph("⌁", t.working, 14), h_flex().min_w(0).gap(6).items_center()
+          .child(val(k ? ui.agentName(k) : (task.claimed_name ?? "Gone"))).child(div().text_size(12).text_color(t.dim).child("↗")), null))
+      : row("claimed", glyph("⌁", t.muted, 14), val("Not claimed", true), null))
+    .child(section("Project").child(row("project", glyph("◈", task.project ? "#eb5757" : t.muted, 14), val(task.project || "Add to project", !task.project),
+      [...projects.map((p, i) => choice(`pj-${task.id}-${i}`, mark("▣"), p, p === task.project, set("project", p))),
+        choice(`pj-${task.id}-none`, mark("—"), "No project", !task.project, set("project", null))])))
+    .child(section("Things").child(thingsBox(view, t, task, ui)))
+    .when(Boolean(task.source), (el) => el.child(section("Source")
+      .child(div().text_size(14).line_height("22px").text_color(t.foreground).child(linkedRow(t, task.source, `src-${task.id}`)))))
+    .when(Boolean(task.related?.length), (el) => el.child(section("Related")
       .children(task.related.map((id) => {
         const r = all.find((x) => x.id === id);
-        return div().text_size(12).text_color(t.muted).truncate().child(r?.title ?? id);
+        const st2 = STATUS.find(([p]) => p === r?.phase) ?? STATUS[0];
+        return h_flex().h(32).gap(10).items_center().text_size(14)
+          .child(icon(ring(r ? st2[2] : t.dim)))
+          .child(div().min_w(0).truncate().text_color(r ? t.foreground : t.dim).child(r?.title ?? id));
       }))));
 }
 
@@ -608,7 +779,25 @@ function propsPanel(view, t, task, ui) {
 // What happened to the task as quiet lines (notes, checks, proposed changes, status), the conversation as cards
 // (consecutive messages in one card), and at the end one box to write in, with who it goes to and Send inside it.
 const since = (at) => { const ms = new Date(at).getTime(); if (isNaN(ms)) return ""; const a = ago(ms); return a === "now" ? "just now" : `${a} ago`; };
+// New Activity items fade and slide in: each item's key is remembered with when it was first drawn. A task's items
+// on its first showing count as old (no animation); anything that turns up later animates for 350ms.
+const SEEN = new Map(), SEEN_TASKS = new Set();
+function bornAt(task, key, ui) {
+  if (!SEEN.has(key)) { SEEN.set(key, SEEN_TASKS.has(task.id) ? Date.now() : 0); if (SEEN_TASKS.has(task.id)) ui.animate?.(); }
+  return SEEN.get(key);
+}
+function appear(el, born) {
+  const p = born ? Math.min(1, (Date.now() - born) / 350) : 1;
+  if (p >= 1) return el;
+  const e = 1 - Math.pow(1 - p, 3);  // ease-out
+  return el.relative().top(Math.round(10 * (1 - e))).opacity(e);
+}
 function activity(t, task, ui) {
+  const el = activityItems(t, task, ui);
+  SEEN_TASKS.add(task.id);  // after the first drawing: from now on new items animate
+  return el;
+}
+function activityItems(t, task, ui) {
   const ev = [];
   for (const n of task.notes ?? []) ev.push({ at: n.at, line: ["Chief", "added a note"], icon: "✎", body: n.text });
   if (task.proposed_change?.at) ev.push({ at: task.proposed_change.at, line: ["Chief", "proposed a change"], icon: "↻", body: task.proposed_change.note });
@@ -617,52 +806,133 @@ function activity(t, task, ui) {
   if (task.closed_at) ev.push({ at: task.closed_at, line: ["", "Moved to Closed"], icon: "●", color: "#16a34a" });
   if (task.rejected_at) ev.push({ at: task.rejected_at, line: ["", "Moved to Rejected"], icon: "●", color: "#dc2626" });
   for (const m of task.thread ?? []) ev.push({ at: m.at, msg: m });
-  ev.sort((a, b) => String(a.at ?? "").localeCompare(String(b.at ?? "")));
+  for (const u of task.status_updates ?? []) ev.push({ at: u.at, update: u });
+  for (const j of task.scheduled ?? []) if (j.status !== "cancelled") ev.push({ at: j.status === "done" ? j.done_at ?? j.at : j.at, job: j });
+  // Newest first, also inside a card of consecutive messages.
+  ev.sort((a, b) => String(b.at ?? "").localeCompare(String(a.at ?? "")));
   // Consecutive messages share one card.
   const blocks = [];
   for (const e of ev) {
     const last = blocks[blocks.length - 1];
     if (e.msg && last?.msgs) last.msgs.push(e.msg); else blocks.push(e.msg ? { msgs: [e.msg] } : e);
   }
-  const line = (e) => v_flex().gap(4)
-    .child(h_flex().gap(10).items_center().text_size(13)
-      .child(div().w(16).flex_none().text_size(12).text_color(e.color ?? t.dim).child(e.icon ?? "·"))
-      .when(Boolean(e.line[0]), (el) => el.child(div().flex_none().font_weight(600).text_color(t.muted).child(e.line[0])))
-      .child(div().min_w(0).truncate().text_color(t.dim).child(e.line[1]))
-      .when(Boolean(e.at), (el) => el.child(div().flex_none().text_color(t.dim).child(`· ${since(e.at)}`))))
-    .when(Boolean(e.body), (el) => el.child(div().pl(26).text_size(12.5).line_height("19px").text_color(t.muted).child(e.body)));
-  const card = (msgs) => v_flex().rounded(10).border(1).border_color(t.border).bg(t.background)
-    .children(msgs.map((m, i) => v_flex().gap(6).px(16).py(12).when(i > 0, (el) => el.border_t(1).border_color(t.border))
-      .child(h_flex().gap(6).items_center().text_size(13)
-        .child(div().font_weight(650).text_color(t.foreground).child(m.from === "You" ? "You" : m.from ?? "Chief"))
-        .when(m.from === "You" && Boolean(m.to), (el) => el.child(div().text_color(t.dim).child(`to ${m.to}`)))
-        .when(Boolean(m.at), (el) => el.child(div().text_color(t.dim).child(`· ${since(m.at)}`)))
-        .when(Boolean(m.failed), (el) => el.child(div().text_color(t.blocked).child("· not delivered"))))
-      .child(div().text_size(13.5).line_height("21px").text_color(t.foreground).child(m.text ?? ""))));
+  // Activity lines as Linear's: 12px, muted, a 14px mark, "who did what · when".
+  const line = (e) => v_flex().gap(4).pl(14)
+    .child(h_flex().gap(8).items_center().text_size(12).line_height("17px")
+      .child(h_flex().w(14).flex_none().justify_center().text_size(11).text_color(e.color ?? t.muted).child(e.icon ?? "·"))
+      .when(Boolean(e.line[0]), (el) => el.child(div().flex_none().font_weight(500).text_color(t.muted).child(e.line[0])))
+      .child(div().min_w(0).truncate().text_color(t.muted).child(e.line[1]))
+      .when(Boolean(e.at), (el) => el.child(div().flex_none().text_color(t.muted).child(`· ${since(e.at)}`))))
+    .when(Boolean(e.body), (el) => el.child(div().pl(22).text_size(13).line_height("20px").text_color(t.muted).child(e.body)));
+  // Cards as Linear's: a lifted white block, 10px corners, a faint border and a soft shadow.
+  // Linear's card on Linear's page: white (#fff) on the off-white page (#f9f9fa), a near-invisible ring, a 1px shadow.
+  const shell = () => v_flex().rounded(10).bg(t.surface ?? t.background).border(1).border_color(t.border).shadow_2xs().overflow_hidden();
+  // Comments as Linear's thread card: a softly raised block, no border; per message an initial, the name and when in
+  // one line, and the words under the name.
+  const card = (msgs) => {
+    // Each message: an 18px avatar, the name (13, medium) and when (13, muted) in one line; the words (15/24) under
+    // the name. Messages in one card are split by a hairline, as Linear's thread.
+    return shell().children(msgs.map((m, i) => {
+      const who = m.from === "You" ? "You" : m.from ?? "Chief";
+      return v_flex().px(14).pt(12).pb(14).gap(6).when(i > 0, (el) => el.border_t(1).border_color(t.border))
+        .child(h_flex().gap(8).items_center().text_size(13)
+          .child(who === "Chief" ? image("mods/chief-of-staff/icons/chief-avatar.svg").w(18).h(18).flex_none()
+            : div().size(18).flex_none().rounded(9).bg(who === "You" ? t.selected : t.accent).flex().items_center().justify_center()
+              .text_size(9.5).font_weight(600).text_color(who === "You" ? t.foreground : "#ffffff").child(who.charAt(0).toUpperCase()))
+          .child(div().font_weight(500).text_color(t.foreground).child(who))
+          .when(m.from === "You" && Boolean(m.to), (el) => el.child(div().text_color(t.muted).child(`to ${m.to}`)))
+          .when(Boolean(m.at), (el) => el.child(div().text_color(t.muted).child(since(m.at))))
+          .when(Boolean(m.failed), (el) => el.child(div().text_color(t.blocked).child("· not delivered"))))
+        .child(div().pl(26).text_size(15).line_height("24px").text_color(t.foreground).child(m.text ?? ""));
+    }));
+  };
+  // A status update from the agent working on it (the Chief asks each round): Linear's project update card, its
+  // health in color (On track, At risk, Off track), who and when, then the words.
+  const HEALTH = { "on-track": ["On track", t.done], "at-risk": ["At risk", "#f2994a"], "off-track": ["Off track", t.blocked], blocked: ["Blocked", t.blocked] };
+  const updateCard = (u) => {
+    const [word, c] = HEALTH[u.health] ?? HEALTH["on-track"];
+    return shell().px(14).pt(12).pb(14).gap(8)
+      .child(h_flex().gap(8).items_center().text_size(13)
+        .child(div().size(22).flex_none().rounded(11).bg(/^#[0-9a-f]{6}$/i.test(c) ? c + "1f" : t.selected).flex().items_center().justify_center().text_size(12).font_weight(700).text_color(c).child("∿"))
+        .child(div().font_weight(500).text_color(c).child(word))
+        .child(div().text_color(t.muted).child("by"))
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(u.from ?? "Agent"))
+        .when(Boolean(u.at), (el) => el.child(div().flex_none().text_color(t.muted).child(since(u.at)))))
+      .child(div().pl(30).text_size(15).line_height("24px").text_color(t.foreground).child(u.text ?? ""))
+      .when(Boolean(u.next), (el) => el.child(div().pl(30).text_size(13).line_height("20px").text_color(t.muted).child(`Next: ${u.next}`)));
+  };
+  // A one-off check-in asked for in the box: when it runs, what for, and once done what it found.
+  const jobCard = (j) => {
+    const due = new Date(j.at), mins = Math.round((due - Date.now()) / 60000);
+    const hhmm = `${String(due.getHours()).padStart(2, "0")}:${String(due.getMinutes()).padStart(2, "0")}`;
+    const head = j.status === "done" ? `Checked in at ${hhmm}` : j.status === "running" ? "Checking in now…" : j.status === "missed" ? `Check-in at ${hhmm} didn't run`
+      : `Check-in at ${hhmm}${mins > 0 ? ` · in ${mins < 60 ? `${mins} min` : `${Math.round(mins / 6) / 10} h`}` : " · due"}`;
+    const c = j.status === "done" ? t.done : j.status === "missed" ? t.blocked : t.accent;
+    const link = (id, label, on) => div().id(id).text_size(12.5).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(on).child(label);
+    return shell().px(14).pt(12).pb(14).gap(6)
+      .child(h_flex().gap(8).items_center().text_size(13)
+        .child(svg(ALARM).size(15).flex_none().text_color(c))
+        .child(div().flex_1().min_w(0).truncate().font_weight(500).text_color(t.foreground).child(head))
+        .when(Boolean(j.to?.name), (el) => el.child(div().flex_none().text_size(12.5).text_color(t.muted).child(j.to.name)))
+        .when(j.status === "pending", (el) => el.child(link(`job-x-${j.id}`, "Cancel", (_e, cx) => ui.cancelJob(task, j.id, cx))))
+        .when(j.status === "missed", (el) => el.child(link(`job-r-${j.id}`, "Retry", (_e, cx) => ui.retryJob(task, j.id, cx)))))
+      .child(div().pl(23).text_size(13).line_height("20px").text_color(t.muted).child(`“${j.what}”`))
+      .when(Boolean(j.result), (el) => el.child(div().pl(23).text_size(13.5).line_height("21px").text_color(t.foreground).child(j.result)));
+  };
   const thread = task.thread ?? [], last = thread[thread.length - 1];
   const waiting = last?.from === "You" && !last.failed && Date.now() - new Date(last.at) < 15 * 60 * 1000;
-  return v_flex().gap(12).pt(16)
-    .child(composer(t, task, ui))
-    .child(div().pt(8).text_size(16).font_weight(700).text_color(t.foreground).child("Activity"))
+  return v_flex().gap(14).mt(12).pt(28).border_t(1).border_color(t.border)
+    .child(div().pb(4).text_size(15).line_height("23px").font_weight(600).text_color(t.foreground).child("Activity"))
+    .child(div().pb(6).child(composer(t, task, ui)))
+    .when(waiting, (el) => el.child(div().pl(26).text_size(12.5).text_color(t.dim).child(`Waiting for ${last.to ?? "an answer"}…`)))
     .when(blocks.length === 0, (el) => el.child(div().text_size(13).text_color(t.dim).child("Nothing yet.")))
-    .children(blocks.map((b) => (b.msgs ? card(b.msgs) : line(b))))
-    .when(waiting, (el) => el.child(div().pl(26).text_size(12.5).text_color(t.dim).child(`Waiting for ${last.to ?? "an answer"}…`)));
+    .children(blocks.map((b) => {
+      const key = `${task.id}|${b.msgs ? `m${b.msgs[0]?.at}${b.msgs.length}` : b.update ? `u${b.update.at}` : b.job ? `j${b.job.id}` : `l${b.at}${b.line?.[1]}`}`;
+      return appear(b.msgs ? card(b.msgs) : b.update ? updateCard(b.update) : b.job ? jobCard(b.job) : line(b), bornAt(task, key, ui));
+    }));
 }
 
 // One box: type in it; who it goes to, the hint and Send sit inside, under the text.
 function composer(t, task, ui) {
   const to = ui.talkTarget(task), k = ui.findAgent(task.claimed_by), live = k?.state === "live";
-  const chip = (id, label, on, click) => div().id(id).px(8).py(2).rounded(99).cursor_pointer().text_size(11.5).font_weight(600)
+  const toAgent = to.kind === "agent";
+  // Styled as the Activity cards (Linear's): white, 10px corners, faint border, soft shadow. On the left the avatar of
+  // the empty box says what sending does: the Chief or the claiming agent acts on it.
+  const hint = toAgent ? `Message ${to.name}: it works on this task and answers here… (@ to reference a task)` : "Ask the Chief to act on this task, or check in later… (@ to reference a task)";
+  const empty = !ui.talkBox.value();
+  const pick = (id, label, on, click) => div().id(id).h(22).px(8).rounded(11).flex().items_center().cursor_pointer().text_size(12)
     .border(1).border_color(on ? t.accent : t.border).text_color(on ? t.accent : t.muted).hover((s) => s.bg(t.hover)).on_click(click).child(label);
-  return v_flex().rounded(12).border(1).border_color(t.border).bg(t.background).px(14).pt(12).pb(10).gap(8)
-    .child(Textarea.new(ui.talkBox).w_full().min_h(96).text_size(14).text_color(t.foreground))
-    .child(h_flex().gap(6).items_center()
-      .child(div().text_size(11.5).text_color(t.dim).child("To"))
-      .child(chip(`talk-chief-${task.id}`, "Chief", to.kind === "chief", (_e, cx) => ui.setTalkTo(task, "chief", cx)))
-      .when(live, (el) => el.child(chip(`talk-agent-${task.id}`, ui.agentName(k), to.kind === "agent", (_e, cx) => ui.setTalkTo(task, "agent", cx))))
-      .child(div().flex_1())
-      .child(div().text_size(11.5).text_color(t.dim).child("Enter sends"))
-      .child(ui.button(t, `talk-send-${task.id}`, "Send", true, (_e, cx) => ui.talk(task, cx))));
+  // The @ picker: under the text, inside the card; ↑/↓ move, Enter or a click picks, Escape closes.
+  const mention = ui.mention(), hits = mention ? ui.mentionMatches() : [], idx = Math.min(ui.mentionIdx(), Math.max(0, hits.length - 1));
+  const picker = v_flex().w(360).p(4).rounded(8).border(1).border_color(t.border).bg(t.surface ?? t.background).shadow_md()
+    .child(div().px(8).pt(4).pb(6).text_size(11.5).font_weight(500).text_color(t.muted).child(hits.length ? "Reference a task" : "No tasks match"))
+    .children(hits.map((x, i) => h_flex().id(`mention-${x.id}`).h(30).px(8).gap(10).rounded(6).items_center().cursor_pointer()
+      .when(i === idx, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => ui.pickMention(x, cx))
+      .child(statusRing(t, x))
+      .child(div().flex_1().min_w(0).truncate().text_size(13.5).text_color(t.foreground).child(x.title ?? x.id))
+      .when(Boolean(x.project), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(x.project)))));
+  return v_flex().relative().rounded(10).bg(t.surface ?? t.background).border(1).border_color(t.border).shadow_2xs()
+    .on_key_down((e, cx) => {
+      if (!mention) return;
+      if (e.keystroke === "down") { ui.moveMention(1, cx); cx.stop_propagation(); }
+      else if (e.keystroke === "up") { ui.moveMention(-1, cx); cx.stop_propagation(); }
+      else if (e.keystroke === "escape") { ui.closeMention(cx); cx.stop_propagation(); }
+    })
+    .child(h_flex().w_full().px(14).pt(12).pb(10).gap(10).items_start()
+      .child(div().relative().flex_1().min_w(0)
+        .child(Textarea.new(ui.talkBox).w_full().text_size(15).text_color(t.foreground))
+        .when(empty, (el) => el.child(div().absolute().top(1).left(0).text_size(15).line_height("22px").text_color(t.dim).child(hint))))
+      .child(div().id(`talk-send-${task.id}`).size(28).flex_none().rounded(14).cursor_pointer().flex().items_center().justify_center()
+        .bg(empty ? t.hover : t.accent).text_color(empty ? t.muted : "#ffffff").text_size(14).hover((s) => s.opacity(0.85))
+        .tooltip(`Send to ${to.name ?? "the Chief"}`).on_click((_e, cx) => ui.talk(task, cx)).child("↑")))
+    // Floats over Activity: a 1px anchor at the box's bottom-left, the picker drops down from it.
+    .when(Boolean(mention), (el) => el.child(Popup.new(`mention-pop-${task.id}`, div()).absolute().bottom(0).left(14).size(1).content(picker)))
+    // Who it goes to, when the claiming agent can take it too.
+    .when(live, (el) => el.child(h_flex().px(14).pb(10).gap(6).items_center()
+      .child(div().text_size(12).text_color(t.muted).child("Send to"))
+      .child(pick(`talk-chief-${task.id}`, "Chief", !toAgent, (_e, cx) => ui.setTalkTo(task, "chief", cx)))
+      .child(pick(`talk-agent-${task.id}`, ui.agentName(k), toAgent, (_e, cx) => ui.setTalkTo(task, "agent", cx)))));
 }
 
 
@@ -679,8 +949,8 @@ function ring(color, kind, size = 13) {
   if (kind === "fill") return r.bg(color).child(div().text_size(size - 5).font_weight(800).text_color("#ffffff").child("✓"));
   return r;
 }
-function groupRing(t, g) { const [c, k] = RING[g](t); return ring(c, k); }
-function statusRing(t, task) {
+function groupRing(t, g) { if (g === "snoozed") return svg(ALARM).size(14).flex_none().text_color(t.dim); const [c, k] = RING[g](t); return ring(c, k); }
+export function statusRing(t, task) {
   if (task.phase === "attention") return ring(t.blocked ?? "#dc2626", "dot");
   if (task.phase === "rejected") return ring(t.dim, "fill");
   if (task.phase === "done") return ring(t.accent ?? "#3b82f6", "dot");

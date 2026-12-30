@@ -1,0 +1,23 @@
+// The clipboard's files or image, for the Chat box (macOS, JXA): osascript -l JavaScript clip.jxa <folder>
+// Prints one path per line: copied files as they are, or a copied image saved as a PNG in <folder>.
+ObjC.import("AppKit");
+function run(argv) {
+  const pb = $.NSPasteboard.generalPasteboard;
+  const urls = pb.readObjectsForClassesOptions($([$.NSURL]), $({ NSPasteboardURLReadingFileURLsOnlyKey: true }));
+  const out = [];
+  if (urls && urls.count > 0) {
+    for (let i = 0; i < urls.count; i++) out.push(urls.objectAtIndex(i).path.js);
+    return out.join("\n");
+  }
+  let data = pb.dataForType("public.png");
+  if (data.isNil()) {
+    const tiff = pb.dataForType("public.tiff");
+    if (tiff.isNil()) return "";
+    data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+  }
+  const dir = argv[0];
+  $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), $());
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
+  const path = `${dir}/pasted-${stamp}.png`;
+  return data.writeToFileAtomically(path, true) ? path : "";
+}

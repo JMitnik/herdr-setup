@@ -97,7 +97,9 @@
   "mod:chat": {
     "ctrl-shift-d": "chat.dictate",
     "ctrl-shift-space": "chat.call",
-    "ctrl-f": "chat.find"
+    "ctrl-f": "chat.find",
+    "alt-]": "panel-toggle.right",
+    "alt-[": "panel-toggle.left"
   },
   "layout:shepherdr": {
     "ctrl-shift-w": "tabs-tasks.close",

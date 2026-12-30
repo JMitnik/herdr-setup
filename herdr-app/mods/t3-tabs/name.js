@@ -2,7 +2,8 @@
 // its Pi session while Pi runs, then (agents only) a tab someone named, then a telling terminal title, else the program.
 // A tab's name is its one agent's: with two in the tab, or for a sub-agent, it would name them alike, as Herdr's agents list stopped doing.
 // A terminal with no title of its own reports its address (t9) as one: that tells nothing.
-import { terminals, spaces, shared, agents } from "herdr";
+import { terminals, spaces, shared } from "herdr";
+import { agents } from "./agents-all.js";
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 // Agents' own title marks, by program (the key their status report names): Pi's "π - <session> - <folder>",

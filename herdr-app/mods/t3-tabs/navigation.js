@@ -1,4 +1,5 @@
-import { spaces, panes, agents, terminals, machines, run, openOverlay, closeOverlay, focused, hc, notify, layout, shared, setShared, home, window } from "herdr";
+import { spaces, panes, terminals, machines, run, openOverlay, closeOverlay, focused, hc, notify, layout, shared, setShared, home, window } from "herdr";
+import { agents } from "./agents-all.js";
 import { namer, programOf } from "./name.js";
 import { descendants, ownStatus, subAgents, treeStatus } from "./tree.js";
 import { focusAgent, focusPane } from "./zoom.js";

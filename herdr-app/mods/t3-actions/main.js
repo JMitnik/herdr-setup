@@ -3,10 +3,11 @@
 // is Details (cmd-shift-b) with its menus: the control and menus are actions.js's, Details workspace-details.js's.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, run, openOverlay, closeOverlay, props, setShared, spaces, settings, nextCommand, shared } from "herdr";
+import { theme, run, openOverlay, closeOverlay, props, setShared, spaces, settings, nextCommand, shared, layout } from "herdr";
 import { glow } from "./tip.js";
 import { stopsInit, stopsEnd, stop, focusRoot, onStop } from "./focus.js";
 import { KEY } from "./store.js";
+import { layoutNode } from "./panel.js";
 import { button, radiusOf } from "./button.js";
 import { trigger } from "./trigger.js";
 import { toggleDetails, dismissDetails, layerClosed, openedDetails, MENU_CLOSED, DETAILS_CLOSED } from "./details-popup.js";
@@ -175,6 +176,8 @@ export default class Actions extends View {
     if (overlay === "details") return detailsView(this);
     if (overlay === "review-scope") return rangeMenu(this);
     if (overlay === "review-commits") return commitsMenu(this);
+    // The bar folds while the Chief of Staff shows (t3-tabs' fitRow): too low to draw in.
+    if (props()?.block && layoutNode(layout(), "tabs-row")?.size?.px < 28) return div();
     const stopPress = (_e, cx) => cx.stop_propagation(), home = shared(KEY.home);
     return focusRoot(this, h_flex().size_full().items_center().justify_end()
       // Home has no project to run them in.

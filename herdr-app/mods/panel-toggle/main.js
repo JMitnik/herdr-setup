@@ -15,11 +15,12 @@ export default class PanelToggle extends View {
     setShared("cmd-hold", false);
     setShared("cmd-hold-on", false);
     this.watch(cx);
-    cx.spawn(async () => {
+    // The spawned task's own cx: init's cx is gone once init returns, and slide() needs a live one for its timers.
+    cx.spawn(async (cx) => {
       while (this.alive) {
         const command = await nextCommand();
         if (command === "focus") this.focus();
-        else if (command === "left") this.slide(cx, "sidebar", 256, "pane-left");
+        else if (command === "left") this.slide(cx, "sidebar", 366, "pane-left");
         else if (command === "right") this.slide(cx, "session-panel", 340, "pane-right");
       }
     });
@@ -84,6 +85,8 @@ export default class PanelToggle extends View {
 
   render(cx) {
     const t = theme();
+    // The bar folds at Home and while the Chief of Staff shows (t3-tabs' fitRow): too low to draw in.
+    if (nodeOf(layout(), "tabs-row")?.size?.px < 28) return div();
     return div().id("panel-toggle").size_full().flex().items_center().justify_center().child(
       div().id("panel-toggle-btn").size(24).rounded(6).flex().items_center().justify_center().cursor_pointer()
         .hover((s) => s.bg(t.hover))

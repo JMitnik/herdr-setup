@@ -515,7 +515,7 @@
   "font": "Menlo",
   "font_size": 13,
   "theme": {
-    "light": "inbox-focus-light",
-    "dark": "inbox-focus-dark"
+    "light": "linear-light",
+    "dark": "linear-dark"
   }
 }

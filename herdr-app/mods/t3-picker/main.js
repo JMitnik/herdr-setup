@@ -74,7 +74,11 @@ export default class Picker extends View {
     const rank = (s) => (s.active ? 0 : (s.machine ?? null) === mine ? 1 : 2);
     const rows = [...spaces()].sort((a, b) => rank(a) - rank(b) || (a.machine ?? "").localeCompare(b.machine ?? "")).flatMap((s) => s.tabs.flatMap((c) =>
       // Home has its own key and nothing to find.
-      ps.filter((p) => p.tab === c.id && s.id !== shared(KEY.home)).map((p) => {
+      ps.filter((p) => p.tab === c.id && s.id !== shared(KEY.home)).map((p0) => {
+        // A chat pane (mods/chat) stands for the agent parked behind it: shown and found by that agent's name and program.
+        const parked = p0.mod === "chat" ? all.find((k) => k.labels?.["herdr.chat"] === p0.pane && k.state === "live") : null;
+        const p = parked ? { ...p0, mod: null, terminal: parked.address, program: parked.program, app: parked.report?.app ?? null,
+          status: parked.status, title: parked.title ?? p0.title, cwd: parked.foreground?.cwd ?? parked.cwd ?? p0.cwd } : p0;
         const under = p.terminal ? kids(p.terminal) : [];
         const ranch = ranchOf(all.find((k) => k.address === p.terminal)?.labels);
         return {
