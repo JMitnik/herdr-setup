@@ -31,6 +31,8 @@ import { presets } from "./snooze-presets.js";
 import { timelineView } from "./timeline.js";
 import { historyView } from "./history.js";
 import { projectsView, openProject } from "./projects.js";
+import { takeNews, newsItems, seeOpened, newsBlock } from "./news.js";
+import { projectChief, isProjectChief, chiefFor, loadProjectChiefs, projectChiefRounds } from "./project-chiefs.js";
 
 const NAME = "chief-of-staff";
 const DIR = () => `${home()}/chief-of-staff`;
@@ -187,6 +189,7 @@ export default class ChiefOfStaff extends View {
     // A snooze ends by itself: redraw each minute so woken items come back.
     cx.timer.every(60 * 1000, (cx) => {
       this.report();
+      projectChiefRounds(this);
       cx.notify();
       const last = Number(localStorage.getItem("lastRound") ?? 0), k = agent();
       // Scheduled rounds only on workdays (Monday to Friday) between 8 AM and 5 PM; Refresh still works any time.
@@ -228,12 +231,18 @@ export default class ChiefOfStaff extends View {
   }
 
   load(cx) {
+    loadProjectChiefs(this, cx);
     cx.spawn(async (cx) => {
       const text = await readTextFile(`${DIR()}/state.json`);
-      if (text === this.raw) return this.report();
+      if (text === this.raw) {
+        // A project Chief's rounds come from their own file, so they can bring news without a new state.json.
+        if (this.newsRounds !== this.pcRounds) { this.newsRounds = this.pcRounds; takeNews(this.state, this.pcRounds); cx.notify(); }
+        return this.report();
+      }
       this.raw = text;
       if (text == null) { this.state = null; this.error = "missing"; }
       else try { this.state = JSON.parse(text); this.error = null; } catch { this.error = "unreadable"; }
+      if (!this.error) takeNews(this.state, this.pcRounds);
       this.report();
       cx.notify();
     });
@@ -447,7 +456,7 @@ export default class ChiefOfStaff extends View {
   talkTarget(task) {
     const k = task.claimed_by ? findAgent(task.claimed_by) : null, live = k?.state === "live" ? k : null;
     const want = this.talkTo[task.id] ?? (live ? "agent" : "chief");
-    return want === "agent" && live ? { kind: "agent", k: live, name: agentName(live) } : { kind: "chief", k: null, name: "Chief" };
+    return want === "agent" && live ? { kind: "agent", k: live, name: agentName(live) } : (() => { const pc = projectChief(this, task.project)?.k ?? null; return { kind: "chief", k: pc, name: pc ? `${task.project} Chief` : "Chief" }; })();
   }
 
   // A message about one task. It lands in the task's thread at once; the receiver answers in the same thread.
@@ -474,12 +483,12 @@ export default class ChiefOfStaff extends View {
     // "Check in in 20 minutes", "kijk over een uur": a one-off job on the task, fired by this dashboard when due.
     const mins = checkInMinutes(note);
     const job = mins ? { id: `job-${Date.now().toString(36)}`, at: new Date(Date.now() + mins * 60000).toISOString(), created_at: new Date().toISOString(),
-      what: note, status: "pending", to: to.kind === "agent" ? { kind: "agent", address: to.k?.address, name: to.name } : { kind: "chief", name: "Chief" } } : null;
+      what: note, status: "pending", to: to.kind === "agent" ? { kind: "agent", address: to.k?.address, name: to.name } : { kind: "chief", name: to.name } } : null;
     if (job) this.patch("tasks", task.id, (it) => { (it.scheduled ||= []).push(job); }, cx);
     const text = `task-message ${task.id}\nFrom the person: ${note}\n\n` +
       (refs.length ? `Tasks the person referenced with @ (in ${file}): ${JSON.stringify(refs.map((x) => ({ id: x.id, title: x.title, status: x.status })))}\n\n` : "") +
       (job ? `A one-off check-in is already scheduled for ${new Date(job.at).toLocaleString()} (job ${job.id}): the dashboard sends you "scheduled-check ${task.id} ${job.id}" then. Don't wait or poll for it now; just acknowledge briefly.\n\n` : "") +
-      `Answer in this task's thread: append { "at": <now ISO>, "from": "${to.kind === "agent" ? to.name : "Chief"}", "text": <your answer, a few lines> } to tasks[id=${task.id}].thread in ${file} (re-read it right before writing; change only that task; keep every other field; valid JSON). ` +
+      `Answer in this task's thread: append { "at": <now ISO>, "from": "${to.name}", "text": <your answer, a few lines> } to tasks[id=${task.id}].thread in ${file} (re-read it right before writing; change only that task; keep every other field; valid JSON). ` +
       `If the message asks for work, do it as far as it fits your role, and say so in the answer. Keep the answer short; you can also reply in your chat.` +
       (to.kind === "agent" ? `\n\nThe task: ${JSON.stringify({ title: task.title, why: task.why, owner: task.owner, project: task.project, source: task.source }).slice(0, 3000)}` : "");
     // Into the thread first, so the answer always lands after it; marked failed if the send doesn't go through.
@@ -502,7 +511,7 @@ export default class ChiefOfStaff extends View {
       const k = job.to?.kind === "agent" && job.to.address ? findAgent(job.to.address) : undefined;
       const text = `scheduled-check ${task.id} ${job.id}\nAt ${new Date(job.created_at).toLocaleString()} the person asked: "${job.what}"\n\n` +
         `It's time now. Do what that check-in is for (check the task, its sources and the agent working on it as relevant). Then, in ${file} (re-read it right before writing; change only this task; valid JSON): ` +
-        `append { "at": <now ISO>, "from": "${job.to?.kind === "agent" ? job.to.name : "Chief"}", "text": <what you found, a few lines> } to tasks[id=${task.id}].thread, ` +
+        `append { "at": <now ISO>, "from": "${job.to?.name ?? "Chief"}", "text": <what you found, a few lines> } to tasks[id=${task.id}].thread, ` +
         `and in tasks[id=${task.id}].scheduled[id=${job.id}] set "status": "done", "done_at": <now ISO>, "result": <one line>.` +
         `\n\nThe task: ${JSON.stringify({ title: task.title, why: task.why, project: task.project, claimed_by: task.claimed_by }).slice(0, 2000)}`;
       cx.spawn(async (cx) => {
@@ -773,7 +782,7 @@ export default class ChiefOfStaff extends View {
   }
 
   async send(text, to = null) {
-    const k = to ?? agent();
+    const k = to ?? chiefFor(this, text) ?? agent();
     if (!k) { notify({ title: "The Chief of Staff isn't running", body: "Start the agent first.", level: "warning" }); return false; }
     // Only to a running Claude Code or Codex: with the agent gone, its terminal is a plain shell, and the words would run as commands.
     const prog = k.program?.key, app = k.report?.app ?? k.status?.app;
@@ -927,6 +936,8 @@ export default class ChiefOfStaff extends View {
     const t = theme(), s = scoped(this.state), k = agent(), list = this.visible(), proj = shared("ranch.project.active") ?? null;
     const snoozed = (s?.updates ?? []).filter((u) => !this.hidden.has(u.id) && snoozedNow(u));
     const waiting = list.filter(waits).length;
+    seeOpened(this);
+    if (this.tab !== "overview") this.newsUndo = null;
     const section = (title, extra) => h_flex().pt(16).pb(6).gap(8).items_center()
       .child(div().text_size(12).font_weight(650).text_color(t.dim).child(title))
       .when(extra != null, (el) => el.child(div().text_size(12).text_color(t.dim).child(extra)));
@@ -971,9 +982,14 @@ export default class ChiefOfStaff extends View {
     const right = (text) => div().flex_none().text_size(13).text_color(t.muted).child(text ?? "");
     const title = (text, dim) => div().flex_1().min_w(0).truncate().text_size(14.5).text_color(dim ? t.muted : t.foreground).child(text ?? "");
 
+    // What's new (news.js): the picked project's in the rail, else all.
+    const news = newsItems(s && { ...s, deadlines: (s.deadlines ?? []).filter((d) => inProject(d, proj)) }, today);
+    const openNews = (i, cx) => { if (i.task) openTask(i.task.id, cx); else if (i.project) openProject(this, i.project); };
+    const newTag = (hit) => (hit ? [div().flex_none().text_size(12).font_weight(500).text_color(t.accent).child(["new", "date"].includes(hit.kind) ? "New" : "Updated")] : []);
+
     const needsList = v_flex().children(waitList.slice(0, 6).map((x) => listRow(`w-${x.id}`, (_e, cx) => openTask(x.id, cx))
       .child(div().size(14).flex_none().rounded(7).border(2).border_color(color(t, "warn")))
-      .child(title(x.title)).child(right(x.project))));
+      .child(title(x.title)).children(newTag(news.find((i) => i.task?.id === x.id))).child(right(x.project))));
 
     const projList = v_flex().children(projs.map((p, i) => {
       const [w, c] = PROJECT[p.state] ?? PROJECT.quiet;
@@ -991,7 +1007,7 @@ export default class ChiefOfStaff extends View {
     // ring and opens on a click.
     const pad = (n) => String(n).padStart(2, "0");
     const dated = [
-      ...upcoming.map((d) => ({ date: d.date, time: d.time ? t24(d.time) : "", title: d.title, project: d.project })),
+      ...upcoming.map((d) => ({ date: d.date, time: d.time ? t24(d.time) : "", title: d.title, project: d.project, deadline: d })),
       ...tasksAll.filter((x) => isOpen(x) && !snoozedNow(x) && x.due && !isNaN(new Date(x.due))).map((x) => {
         const d = new Date(x.due);
         return { date: ymd(d), time: `${pad(d.getHours())}:${pad(d.getMinutes())}`, title: x.title, project: x.project, task: x };
@@ -1007,6 +1023,7 @@ export default class ChiefOfStaff extends View {
       .child(div().w(56).flex_none().text_size(13).text_color(d.date < today ? color(t, "warn") : t.dim).child(when))
       .child(d.task ? div().flex_none().child(statusRing(t, d.task)) : div().w(14).flex_none())
       .child(title(d.title))
+      .children(newTag(news.find((i) => (d.task ? i.task?.id === d.task.id : i.deadline === d.deadline))))
       .child(div().flex_none().text_size(12.5).text_color(t.dim).child(d.project ?? ""));
     this.comingOpen ??= {};
     const group = (key, label, rows, whenOf, cap = 3) => {
@@ -1042,20 +1059,21 @@ export default class ChiefOfStaff extends View {
     const overview = h_flex().w_full().justify_center().child(v_flex().w_full().max_w(760).px(28).pt(40).pb(48)
       .child(body)
       .child(intro)
+      .when(Boolean(s), (el) => el.child(newsBlock(this, t, news, { hhmm, until, day, open: openNews })))
       .when(waitList.length > 0, (el) => el.child(block("Needs you", String(waitList.length), needsList)))
       .when(projs.length > 0, (el) => el.child(block("Projects", null, projList)))
       .when(dated.length > 0, (el) => el.child(block("Coming up", null, comingList))));
 
     const tasks = s?.tasks ?? [], waitingT = waitingTasks(tasks);
     // As high as the header, so the active tab's line sits on the header's own.
-    const tab = (id, label, count) => h_flex().id(`tab-${id}`).flex_none().h_full().gap(6).items_center().px(10).cursor_pointer().text_size(13.5).font_weight(600)
+    const tab = (id, label, count, tone = "warn") => h_flex().id(`tab-${id}`).flex_none().h_full().gap(6).items_center().px(10).cursor_pointer().text_size(13.5).font_weight(600)
       .border_b(2).border_color(this.tab === id ? t.foreground : "#00000000")
       .text_color(this.tab === id ? t.foreground : t.muted).hover((el) => el.text_color(t.foreground))
       .on_click((_e, cx) => { if (id === "projects") { this.projSel = null; this.projTask = null; } this.tab = id; localStorage.setItem("tab", id); if (id === "chat") { this.chat = []; this.loadChat(cx); } cx.notify(); })
       .child(label)
-      .when(count > 0, (el) => el.child(this.pill(String(count), color(t, "warn"))));
+      .when(count > 0, (el) => el.child(this.pill(String(count), color(t, tone))));
     const tabs = h_flex().flex_none().h_full().gap(4)
-      .child(tab("overview", "Overview", waiting))
+      .child(tab("overview", "Overview", waiting || news.length, waiting ? "warn" : "accent"))
       .child(tab("chat", "Chat", 0))
       .child(tab("projects", "Projects", 0))
       .child(tab("tasks", "Tasks", waitingT))
@@ -1097,7 +1115,7 @@ export default class ChiefOfStaff extends View {
       pill: (x, c) => this.pill(x, c), button: (...a) => this.button(...a),
       act: (task, a, cx) => this.act(task, a, cx, "tasks"),
       snoozeMenu: (task) => this.snoozeMenu(t, "tasks", task),
-      agents: runningAgents, agentName, findAgent, activeAt,
+      agents: () => runningAgents().filter((x) => !isProjectChief(this, x)), send: (text, k) => this.send(text, k), agentName, findAgent, activeAt,
       link: (task, k, cx) => this.link(task, k, cx),
       openAgent: (ref) => this.openAgent(ref),
       wake: (task, cx) => this.wake("tasks", task.id, cx),

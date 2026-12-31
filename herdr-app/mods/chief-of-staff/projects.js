@@ -6,6 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { shared } from "herdr";
+import { projectChiefBox, chiefMark } from "./project-chiefs.js";
 import { statusRing, groupRing, groupOf, GROUPS, asks, claimDot, taskDetail } from "./tasks.js";
 
 const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -31,7 +32,7 @@ function tile(t, name, size = 28) {
 }
 
 // Everything the tab shows about one project.
-function collect(state, name) {
+function collect(state, name, rounds) {
   const all = (state?.tasks ?? []).filter((x) => nameOf(x) === name);
   const live = all.filter((x) => groupOf(x) !== "closed").sort((a, b) => ORDER.indexOf(groupOf(a)) - ORDER.indexOf(groupOf(b))
     || (valid(a.due)?.getTime() ?? Infinity) - (valid(b.due)?.getTime() ?? Infinity) || 0);
@@ -41,7 +42,7 @@ function collect(state, name) {
     name, entry: (state?.projects ?? []).find((p) => nameOf({ project: p.name }) === name), live,
     closed: all.filter((x) => groupOf(x) === "closed").sort((a, b) => at(b) - at(a)),
     asks: live.filter(asks), open: live.filter((x) => x.phase !== "done").length, review: live.filter((x) => x.phase === "done").length,
-    latest: (state?.rounds ?? []).flatMap((r) => (r.changes ?? []).filter((c) => c.note && ids.has(c.task)).map((c) => ({ ...c, at: r.at })))
+    latest: [...(rounds ?? []), ...(state?.rounds ?? [])].flatMap((r) => (r.changes ?? []).filter((c) => c.note && ids.has(c.task)).map((c) => ({ ...c, at: r.at })))
       .sort((a, b) => (valid(b.at)?.getTime() ?? 0) - (valid(a.at)?.getTime() ?? 0)),
   };
 }
@@ -91,39 +92,46 @@ export function projectsView(view, t, state, ui) {
       .when(asks(x), (el) => el.child(div().size(6).flex_none().rounded(3).bg(ui.color(t, "warn"))));
   };
   // Coming up: the Chief's deadlines and the open tasks with a due date, by day. Each line says what it is: a task
-  // that's due (with its status ring), a deadline (a date without a time), or something at a set time. `only`: one project.
-  const coming = (only) => {
+  // that's due (with its status ring), a deadline (a date without a time), or something at a set time. On a project's page
+  // grouped by day; `brief` (beside each project in the overview) is one short list, with the overdue tasks as a count.
+  const coming = (only, brief) => {
     const now = new Date(), today = ymd(now), tomorrow = ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)), week = ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7));
     const items = [
       ...(state?.deadlines ?? []).filter((d) => (d.date ?? "") >= today).map((d) => ({ date: d.date, at: d.time ? ui.t24(d.time) : "", time: d.time, title: d.title, project: nameOf(d) })),
       ...(state?.tasks ?? []).filter((x) => valid(x.due) && ["proposed", "approved", "attention"].includes(x.phase) && groupOf(x) !== "snoozed").map((x) => {
         const d = valid(x.due); return { date: ymd(d), at: `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`, time: ui.hhmm(x.due), title: x.title, project: nameOf(x), task: x };
       }),
-    ].filter((d) => !only || d.project === only).sort((a, b) => `${a.date} ${a.at || "99"}`.localeCompare(`${b.date} ${b.at || "99"}`));
+    ].filter((d) => d.project === only).sort((a, b) => `${a.date} ${a.at || "99"}`.localeCompare(`${b.date} ${b.at || "99"}`));
     const groups = [
       ["Overdue", items.filter((d) => d.date < today), 3], ["Today", items.filter((d) => d.date === today), 99], ["Tomorrow", items.filter((d) => d.date === tomorrow), 99],
       ["Next 7 days", items.filter((d) => d.date > tomorrow && d.date <= week), 6], ["Later", items.filter((d) => d.date > week), 3],
     ].filter(([, rows]) => rows.length);
     const line = (key, dated) => (d, i) => {
-      const late = d.date < today, on = dated ? ui.day(d.date) : "";
+      const late = d.date < today, on = dated ? ui.day(d.date).replace(/^To/, d.task || !d.time ? "to" : "To") : "";
       const what = d.task ? on ? `Task due ${on}` : `Task due, ${d.time}` : d.time ? [on, d.time].filter(Boolean).join(", ") : `Deadline${on ? ` ${on}` : ""}`;
-      const open = d.task ? (_e, cx) => openTask(d.task.id, cx) : only ? null : (_e, cx) => goProject(d.project, cx);
+      const open = d.task ? (_e, cx) => openTask(d.task.id, cx) : null;
       return h_flex().id(`cu-${key}-${i}`).mx(-8).px(8).py(6).gap(10).items_start().rounded(6)
         .when(Boolean(open), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(open))
-        .when(!only, (el) => el.child(div().pt(1).flex_none().child(tile(t, d.project, 18))))
         .child(v_flex().flex_1().min_w(0)
           .child(div().text_size(13.5).line_height("19px").text_color(t.foreground).child(d.title ?? ""))
           .child(h_flex().gap(6).items_center().text_size(12.5).line_height("18px").text_color(t.muted)
             .when(Boolean(d.task), (el) => el.child(statusRing(t, d.task)))
-            .child(div().min_w(0).truncate().text_color(late ? t.blocked : t.muted).child(what))
-            .when(!only, (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().min_w(0).truncate().child(d.project || "No project")))));
+            .child(div().min_w(0).truncate().text_color(late ? t.blocked : t.muted).child(what))));
     };
+    if (brief) {
+      const ahead = items.filter((d) => d.date >= today), late = items.length - ahead.length;
+      return v_flex()
+        .when(late > 0, (el) => el.child(h_flex().child(div().id(`late-${only}`).ml(-8).px(8).py(4).rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+          .text_size(13).font_weight(500).text_color(t.blocked).on_click((_e, cx) => goProject(only, cx)).child(`${late} overdue ${late === 1 ? "task" : "tasks"}`))))
+        .when(!ahead.length, (el) => el.child(div().pt(3).text_size(13.5).text_color(t.muted).child("Nothing planned.")))
+        .child(listOf(`cb-${only}`, ahead, 3, line(`b-${only}`, true)));
+    }
     return v_flex().gap(16)
       .when(!groups.length, (el) => el.child(div().text_size(13.5).text_color(t.muted).child("Nothing planned.")))
       .children(groups.map(([label, rows, cap]) => v_flex()
         .child(h_flex().pb(2).gap(6).text_size(12.5).child(div().font_weight(600).text_color(label === "Overdue" ? t.blocked : t.foreground).child(label))
           .child(div().text_color(t.dim).child(String(rows.length))))
-        .child(listOf(`cu-${only ?? "all"}-${label}`, rows, cap, line(`${only ?? "all"}-${label}`, !["Today", "Tomorrow"].includes(label))))));
+        .child(listOf(`cu-${only}-${label}`, rows, cap, line(`${only}-${label}`, !["Today", "Tomorrow"].includes(label))))));
   };
   const status = (p) => {
     const [word, c] = STATE[p.entry?.state] ?? ["No status", "muted"];
@@ -134,31 +142,31 @@ export function projectsView(view, t, state, ui) {
   // ── Every project ──
   if (!sel) {
     const block = (name) => {
-      const p = collect(state, name), top = [...p.asks, ...p.live.filter((x) => !asks(x))].slice(0, 3);
-      return v_flex().py(24).border_t(1).border_color(t.border)
+      const p = collect(state, name, view.pcRounds?.[name]), top = [...p.asks, ...p.live.filter((x) => !asks(x))].slice(0, 3);
+      const main = v_flex().flex_1().min_w(0)
         .child(h_flex().gap(12).items_center()
           .child(h_flex().id(`pj-${name}`).min_w(0).ml(-6).pl(6).pr(10).py(4).gap(10).items_center().rounded(8).cursor_pointer()
             .hover((s) => s.bg(t.hover)).on_click((_e, cx) => goProject(name, cx))
-            .child(tile(t, name)).child(div().min_w(0).truncate().text_size(17).font_weight(600).text_color(t.foreground).child(name)))
+            .child(tile(t, name)).child(div().min_w(0).truncate().text_size(17).font_weight(600).text_color(t.foreground).child(name))
+            .children([chiefMark(view, name)].filter(Boolean)))
           .child(div().flex_1())
           .child(meta().flex_none().child(status(p)).child(div().child(p.open ? `${p.open} open` : "No open tasks"))))
         .child(div().pt(6).pb(10).text_size(14).line_height("22px").text_color(t.muted).child(p.entry?.note || "No summary yet."))
         .children(top.map(row))
         .when(p.live.length > 3, (el) => el.child(h_flex().child(textBtn(`all-${name}`, `All ${p.live.length} tasks`, (_e, cx) => goProject(name, cx)))));
+      return h_flex().items_start().gap(48).py(24).border_t(1).border_color(t.border).child(main)
+        .child(v_flex().w(290).min_w(180).flex_shrink(1).pt(8)
+          .child(div().pb(4).text_size(13).font_weight(500).text_color(t.muted).child("Coming up")).child(coming(name, true)));
     };
-    return h_flex().font_family("Inter").flex_1().min_w(0).h_full().items_start().overflow_hidden()
-      .child(div().id("projects-all").flex_1().min_w(0).h_full().overflow_y_scroll().child(h_flex().w_full().justify_center()
-        .child(v_flex().w_full().max_w(820).px(36).pt(36).pb(56)
-          .child(div().pb(14).text_size(24).line_height("32px").font_weight(600).text_color(t.foreground).child("Projects"))
-          .when(!names.length, (el) => el.child(div().text_color(t.muted).child("No projects yet. The Chief adds them after a round.")))
-          .children(names.map(block)))))
-      .child(v_flex().id("projects-coming").w(360).min_w(240).flex_shrink(1).h_full().overflow_y_scroll().px(28).pt(41).pb(40).border_l(1).border_color(t.border)
-        .child(div().pb(16).text_size(15).line_height("22px").font_weight(600).text_color(t.foreground).child("Coming up"))
-        .child(coming(null)));
+    return div().id("projects-all").font_family("Inter").flex_1().min_w(0).h_full().overflow_y_scroll().child(h_flex().w_full().justify_center()
+      .child(v_flex().w_full().max_w(1120).px(36).pt(36).pb(56)
+        .child(div().pb(14).text_size(24).line_height("32px").font_weight(600).text_color(t.foreground).child("Projects"))
+        .when(!names.length, (el) => el.child(div().text_color(t.muted).child("No projects yet. The Chief adds them after a round.")))
+        .children(names.map(block))));
   }
 
   // ── The bar above a project or a task: where you are, and the previous and next task ──
-  const p = collect(state, sel);
+  const p = collect(state, sel, view.pcRounds?.[sel]);
   const crumb = (id, label, on) => div().id(id).flex_none().px(6).py(3).rounded(6).cursor_pointer().text_color(t.muted)
     .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(on).child(label);
   const slash = () => div().flex_none().text_color(t.dim).child("/");
@@ -215,6 +223,7 @@ export function projectsView(view, t, state, ui) {
           .when(!groups.length, (el) => el.child(div().pt(4).text_size(13.5).text_color(t.muted).child("No tasks yet.")))
           .children(groups)))))
     .child(v_flex().id(`project-side-${sel}`).w(320).min_w(220).flex_shrink(1).h_full().overflow_y_scroll().px(28).pt(40).pb(28)
+      .child(side("Project Chief", projectChiefBox(view, t, sel, ui)))
       .child(side("Coming up", coming(sel)))
       .when(p.latest.length > 0, (el) => el.child(side("Latest from the Chief", listOf(`l-${sel}`, p.latest, 4, news))))));
 }

@@ -140,6 +140,8 @@ function agentMsg(x) {
   return { who: x.who, head: x.who, rest: first, body: text };
 }
 
+// How long after a press inside the chat the message box waits before taking the keyboard back (render()).
+const REFOCUS_AFTER = 15000;
 const QUIET_PY = 1, QUIET_IN = { top: 5, bottom: 6 };
 // A long reply folds (Show more) when it would run past FOLD_TALL lines (estimated from its
 // words), to its first FOLD lines; LINE_H is a reply's line in px.
@@ -4211,7 +4213,9 @@ export default class Chat extends View {
     // keyboard: give it back, unless the person just pressed something inside the chat.
     // Not while the keyboard is somewhere else in the window that isn't a pane (#633): a task's chat, the list or its
     // search in the Tasks panel (shared "keyboard.holder", keyHolder()); Herdr still counts this pane as focused then.
-    else if (paneFocused && showsBox && !this.call && this.focused === false && Date.now() - (this.press?.at ?? 0) > 1500
+    // A press in the chat holds it off for REFOCUS_AFTER: selecting text there and pressing Cmd+C takes a few seconds,
+    // and the box taking the keyboard back in between left the selection's copy with nowhere to go.
+    else if (paneFocused && showsBox && !this.call && this.focused === false && Date.now() - (this.press?.at ?? 0) > REFOCUS_AFTER
       && !keysElsewhere(shared(KEY_HOLDER), this.areaKey())
       && Date.now() - (this.refocusAt ?? 0) > 1000) {
       this.refocusAt = Date.now();

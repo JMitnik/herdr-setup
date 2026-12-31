@@ -843,7 +843,7 @@ function activityItems(t, task, ui) {
       const who = m.from === "You" ? "You" : m.from ?? "Chief";
       return v_flex().px(14).pt(12).pb(14).gap(6).when(i > 0, (el) => el.border_t(1).border_color(t.border))
         .child(h_flex().gap(8).items_center().text_size(13)
-          .child(who === "Chief" ? image("mods/chief-of-staff/icons/chief-avatar.svg").w(18).h(18).flex_none()
+          .child(/(^| )Chief$/.test(who) ? image("mods/chief-of-staff/icons/chief-avatar.svg").w(18).h(18).flex_none()
             : div().size(18).flex_none().rounded(9).bg(who === "You" ? t.selected : t.accent).flex().items_center().justify_center()
               .text_size(9.5).font_weight(600).text_color(who === "You" ? t.foreground : "#ffffff").child(who.charAt(0).toUpperCase()))
           .child(div().font_weight(500).text_color(t.foreground).child(who))
@@ -938,7 +938,7 @@ function composer(t, task, ui) {
     // Who it goes to, when the claiming agent can take it too.
     .when(live, (el) => el.child(h_flex().px(14).pb(10).gap(6).items_center()
       .child(div().text_size(12).text_color(t.muted).child("Send to"))
-      .child(pick(`talk-chief-${task.id}`, "Chief", !toAgent, (_e, cx) => ui.setTalkTo(task, "chief", cx)))
+      .child(pick(`talk-chief-${task.id}`, toAgent ? "Chief" : to.name, !toAgent, (_e, cx) => ui.setTalkTo(task, "chief", cx)))
       .child(pick(`talk-agent-${task.id}`, ui.agentName(k), toAgent, (_e, cx) => ui.setTalkTo(task, "agent", cx)))));
 }
 
