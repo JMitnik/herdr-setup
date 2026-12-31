@@ -30,6 +30,7 @@ import { tasksView, waitingTasks, snoozedNow, linkChips, statusRing } from "./ta
 import { presets } from "./snooze-presets.js";
 import { timelineView } from "./timeline.js";
 import { historyView } from "./history.js";
+import { projectsView, openProject } from "./projects.js";
 
 const NAME = "chief-of-staff";
 const DIR = () => `${home()}/chief-of-staff`;
@@ -103,7 +104,7 @@ export default class ChiefOfStaff extends View {
     this.error = null;
     this.busy = null;
     this.open = {};
-    this.tab = ["tasks", "history", "timeline"].includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : "overview";
+    this.tab = ["projects", "tasks", "history", "timeline"].includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : "overview";
     this.taskSel = null;
     this.showClosed = false;
     this.showSnoozed = false;
@@ -175,7 +176,7 @@ export default class ChiefOfStaff extends View {
     try { this.hidden = new Set(JSON.parse(localStorage.getItem("hidden") ?? "[]")); } catch { this.hidden = new Set(); }
     this.load(cx);
     noteActivity();
-    cx.timer.every(3000, (cx) => { if (this.tab === "chat") this.loadChat(cx); const p = shared("ranch.project.active") ?? null; if (noteActivity() || p !== this.lastProj) { this.lastProj = p; cx.notify(); } this.load(cx); });
+    cx.timer.every(3000, (cx) => { if (this.tab === "chat") this.loadChat(cx); const p = shared("ranch.project.active") ?? null, rail = JSON.stringify(shared("ranch.rail.names") ?? []); if (noteActivity() || p !== this.lastProj || rail !== this.lastRail) { this.lastProj = p; this.lastRail = rail; cx.notify(); } this.load(cx); });
     cx.timer.every(250, () => this.panel());
     // Drives the fade-in of new Activity items (tasks.js): redraws at ~60fps only while one is animating.
     cx.timer.every(16, (cx) => { if (this.animUntil && Date.now() < this.animUntil) cx.notify(); });
@@ -977,7 +978,7 @@ export default class ChiefOfStaff extends View {
     const projList = v_flex().children(projs.map((p, i) => {
       const [w, c] = PROJECT[p.state] ?? PROJECT.quiet;
       const open = tasksAll.filter((x) => x.project === p.name && isOpen(x)).length;
-      return listRow(`p-${i}`, (_e, cx) => { setShared("ranch.project.active", p.name); this.tab = "tasks"; localStorage.setItem("tab", "tasks"); cx.notify(); })
+      return listRow(`p-${i}`, (_e, cx) => { openProject(this, p.name); cx.notify(); })
         .tooltip(p.note ?? "")
         .child(div().size(8).flex_none().rounded(4).bg(color(t, c)))
         .child(div().w(150).flex_none().truncate().text_size(14.5).text_color(t.foreground).child(p.name ?? ""))
@@ -1050,12 +1051,13 @@ export default class ChiefOfStaff extends View {
     const tab = (id, label, count) => h_flex().id(`tab-${id}`).flex_none().h_full().gap(6).items_center().px(10).cursor_pointer().text_size(13.5).font_weight(600)
       .border_b(2).border_color(this.tab === id ? t.foreground : "#00000000")
       .text_color(this.tab === id ? t.foreground : t.muted).hover((el) => el.text_color(t.foreground))
-      .on_click((_e, cx) => { this.tab = id; localStorage.setItem("tab", id); if (id === "chat") { this.chat = []; this.loadChat(cx); } cx.notify(); })
+      .on_click((_e, cx) => { if (id === "projects") { this.projSel = null; this.projTask = null; } this.tab = id; localStorage.setItem("tab", id); if (id === "chat") { this.chat = []; this.loadChat(cx); } cx.notify(); })
       .child(label)
       .when(count > 0, (el) => el.child(this.pill(String(count), color(t, "warn"))));
     const tabs = h_flex().flex_none().h_full().gap(4)
       .child(tab("overview", "Overview", waiting))
       .child(tab("chat", "Chat", 0))
+      .child(tab("projects", "Projects", 0))
       .child(tab("tasks", "Tasks", waitingT))
       .child(tab("timeline", "Timeline", 0))
       .child(tab("history", "History", 0));
@@ -1091,7 +1093,7 @@ export default class ChiefOfStaff extends View {
           !k ? "The agent isn't running" : k.status === "working" ? "Running a round…" : `Last update ${hhmm(s?.updated)}`)))
       .child(tabs);
     const ui = {
-      tint, color, until,
+      tint, color, until, day, t24, hhmm,
       pill: (x, c) => this.pill(x, c), button: (...a) => this.button(...a),
       act: (task, a, cx) => this.act(task, a, cx, "tasks"),
       snoozeMenu: (task) => this.snoozeMenu(t, "tasks", task),
@@ -1141,6 +1143,7 @@ export default class ChiefOfStaff extends View {
       .child(head)
       .child(this.tab === "tasks"
         ? h_flex().flex_1().min_h(0).min_w(0).w_full().overflow_hidden().child(tasksView(this, t, tasks, ui))
+        : this.tab === "projects" ? h_flex().flex_1().min_h(0).min_w(0).w_full().overflow_hidden().child(projectsView(this, t, this.state, ui))
         : this.tab === "history" ? h_flex().flex_1().min_h(0).child(historyView(this, t, s?.rounds, tasks, ui))
         : this.tab === "timeline" ? h_flex().flex_1().min_h(0).child(timelineView(this, t, tasks, ui))
         : this.tab === "chat" ? h_flex().flex_1().min_h(0).child(this.chatView(t, k))

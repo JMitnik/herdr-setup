@@ -484,14 +484,37 @@ export const cmdWords = (c) => clip(String(c ?? "").replace(/^(cd [^&;]+(&&|;)\s
 const base = (p) => String(p ?? "").split("/").filter(Boolean).pop() ?? "";
 const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return clip(u, 40); } };
 
+// An edit as a small line diff, for the open tools row: { add, del, lines: [{ t: "+" | "-" | " " | "…", s }] }.
+// Per change: the lines both sides share at the start and end are cut down to one line of context; the rest is
+// removed then added. Long changes keep their first DIFF_MAX lines (and say how many more).
+const DIFF_MAX = 14;
+function lineDiff(before, after) {
+  const a = String(before ?? "").split("\n"), b = String(after ?? "").split("\n");
+  let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let q = 0; while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
+  const del = a.slice(p, a.length - q), add = b.slice(p, b.length - q);
+  const lines = [...(p ? [{ t: " ", s: a[p - 1] }] : []), ...del.map((s) => ({ t: "-", s })), ...add.map((s) => ({ t: "+", s })),
+    ...(q ? [{ t: " ", s: a[a.length - q] }] : [])];
+  return { add: add.length, del: del.length, lines };
+}
+function editDiff(name, input) {
+  const parts = name === "Write" ? [{ add: String(input.content ?? "").split("\n").length, del: 0, lines: String(input.content ?? "").split("\n").map((s) => ({ t: "+", s })) }]
+    : name === "MultiEdit" ? (Array.isArray(input.edits) ? input.edits : []).map((e) => lineDiff(e?.old_string, e?.new_string))
+    : name === "Edit" ? [lineDiff(input.old_string, input.new_string)] : [];
+  if (!parts.length) return null;
+  const all = parts.flatMap((d, i) => (i ? [{ t: "…", s: "" }, ...d.lines] : d.lines));
+  const lines = all.length > DIFF_MAX ? [...all.slice(0, DIFF_MAX), { t: "…", s: `${all.length - DIFF_MAX} more lines` }] : all;
+  return { add: parts.reduce((n, d) => n + d.add, 0), del: parts.reduce((n, d) => n + d.del, 0), lines };
+}
+
 // One tool call in words: its kind (for the summary), a line for the open row, and what it is
 // doing (for the working line: "Editing main.js", "Run the auth tests").
 function claudeStep(name, input = {}) {
   switch (name) {
     case "Read": return { kind: "read", line: `Read ${short(input.file_path)}`, doing: `Reading ${base(input.file_path)}` };
     case "Edit": case "MultiEdit": case "NotebookEdit":
-      return { kind: "edit", line: `Edited ${short(input.file_path ?? input.notebook_path)}`, doing: `Editing ${base(input.file_path ?? input.notebook_path)}` };
-    case "Write": return { kind: "edit", line: `Wrote ${short(input.file_path)}`, doing: `Writing ${base(input.file_path)}` };
+      return { kind: "edit", line: `Edited ${short(input.file_path ?? input.notebook_path)}`, doing: `Editing ${base(input.file_path ?? input.notebook_path)}`, diff: editDiff(name, input) };
+    case "Write": return { kind: "edit", line: `Wrote ${short(input.file_path)}`, doing: `Writing ${base(input.file_path)}`, diff: editDiff(name, input) };
     case "Bash": {
       const line = input.description ? `${input.description}: ${clip(input.command, 80)}` : `Ran ${clip(input.command, 80)}`;
       // `shell`: what it is, should it move to the background mid-run (Claude Code does so when a
@@ -629,7 +652,7 @@ export class Conversation {
   step(id, off, st, helper = null) {
     if (!st) return;
     const last = this.items[this.items.length - 1];
-    const s = { id, kind: st.kind, line: st.line, count: st.count ?? 1, helper, ...(st.shell ? { shell: st.shell, at: st.at } : {}) };
+    const s = { id, kind: st.kind, line: st.line, count: st.count ?? 1, helper, ...(st.shell ? { shell: st.shell, at: st.at } : {}), ...(st.diff ? { diff: st.diff } : {}) };
     if (last?.kind === "tools") last.steps.push(s);
     else this.push({ kind: "tools", id: `t${off}`, steps: [s] });
     if (this.pilot) this.pilot.steps++;
@@ -1039,6 +1062,9 @@ export function summary(steps) {
     say("plan", "updated its plan", "updated its plan"),
     say("tool", "used a tool", "used # tools"),
   ].filter(Boolean);
+  // Edits with a diff add up their lines: "Edited 2 files (+14 −3)".
+  const add = steps.reduce((t, x) => t + (x.diff?.add ?? 0), 0), del = steps.reduce((t, x) => t + (x.diff?.del ?? 0), 0);
+  if (add || del) { const i = parts.findIndex((x) => x.startsWith("edited")); if (i >= 0) parts[i] += ` (+${add} −${del})`; }
   const s = parts.join(", ");
   return s ? s[0].toUpperCase() + s.slice(1) : "Worked";
 }

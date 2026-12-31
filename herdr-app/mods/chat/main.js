@@ -26,6 +26,9 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Scrollbar, VirtualListScrollHandle, TextView, v_virtual_list, InputState, Input } from "gpui-base";
 import { focused, props, run, theme, home, hc, exec, shared, setShared, watchFolder, window, settings, playSound, notify, appHome, readTextFile, writeTextFile, nextCommand, openOverlay, knownAgents, machines, layout, pickFiles as herdrPickFiles } from "herdr";
 import { agents, panes, terminals, spaces, inRender } from "./live.js";
+// The inbox sidebar's own names for chats, so "@" lists them as the sidebar shows them.
+import { namer as inboxNamer } from "./inbox-name.js";
+import { chatAgents } from "./parked.js";
 import * as fs from "fs/promises";
 import { FIND, LOG, Conversation, records, resultText, summary, excerpt, names, pilotLine } from "./core/chat-log.js";
 import { BgJobs } from "./core/bg-jobs.js";
@@ -114,6 +117,29 @@ const ACT = 22, ACT_GAP = 2, BAND_IN = 4, ACT_ROW = BAND_IN + ACT, GAP = 16;
 // above and below (a tools row's hover box), no more. QUIET_IN: how far their words' ink sits
 // inside the row's top and bottom edges (QUIET_PY, then the small text's own leading; the
 // baseline sits a little higher than the caps sit low), measured from the window.
+// The Quiet list: each call's icon (workspace-chrome svgs) and how many output lines an opened call shows.
+const STEP_ICON = { run: "terminal", read: "file-text", edit: "square-pen", search: "search", web: "search", plan: "circle-check", agent: "layers", tool: "settings" };
+const STEP_OUT = 12;
+// One quiet line's height (agent messages, a lone tool call): an even 34 px rhythm with no gap between them.
+const QUIET_LINE = 34;
+
+// An agent-to-agent message as a quiet line (rowBare() "brief" with who): its words, and who for a sender Herdr
+// couldn't name ("Another agent"), read from the Chief's status protocol: an ask "Status update for the Chief of
+// Staff on task X (…)", a reply "status-update X | on-track | words |".
+function agentMsg(x) {
+  const text = String(x.text ?? "").trim(), first = text.split("\n").find((l) => l.trim()) ?? "";
+  const chief = (n) => (!n || /another agent/i.test(n) ? "Chief of Staff" : n);
+  const ask = /^Status update for the Chief of Staff on task (\S+?)[\s:(]/i.exec(text);
+  const rep = /^status-update\s+(\S+)\s*\|\s*(on-track|at-risk|off-track)\s*\|\s*([\s\S]*?)\s*\|?\s*$/i.exec(text);
+  if (!x.to && ask) return { who: chief(x.who), head: chief(x.who), rest: `asked for a status update on ${ask[1]}`, body: text };
+  if (x.to && rep) {
+    const to = chief(x.to);
+    return { who: x.who, to, head: `Sent status to ${to}`, status: rep[2].toLowerCase(), rest: rep[3], body: `**${rep[1]}**: ${rep[3]}` };
+  }
+  if (x.to) return { who: x.who, to: x.to, head: `To ${x.to}`, rest: first, body: text };
+  return { who: x.who, head: x.who, rest: first, body: text };
+}
+
 const QUIET_PY = 1, QUIET_IN = { top: 5, bottom: 6 };
 // A long reply folds (Show more) when it would run past FOLD_TALL lines (estimated from its
 // words), to its first FOLD lines; LINE_H is a reply's line in px.
@@ -249,6 +275,8 @@ export default class Chat extends View {
     this.reset();
     this.pending = [];
     this.opened = new Set();
+    // Tools rows show open (their calls as a card) until the person folds one.
+    this.folded = new Set();
     this.results = new Map();
     this.pinned = true;
     this.width = 600;
@@ -1255,9 +1283,16 @@ export default class Chat extends View {
   // works: held, and sent by itself once it is free.
   send(cx, hold = false) {
     // A picked "#space" goes as its mention, which names its target (core/mentions.js).
-    const text = mentions.expandTasks(mentions.expand(this.box.value().trim(), this.picked), this.pickedTasks);
+    let text = mentions.expandTasks(mentions.expand(this.box.value().trim(), this.picked), this.pickedTasks);
     this.picked = [];
     this.pickedTasks = [];
+    // "@Chief …" / "@agent …" picked from the list: to this agent as usual, with a line asking it to pass the
+    // message on with hc send (its reply then shows here as a ↗ line, from its own log).
+    const tg = this.target;
+    this.target = null;
+    const esc = (n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (tg && new RegExp(`(^|\\s)@${esc(tg.name)}(?=\\s|$)`).test(text))
+      text += `\n\n(@${tg.name} is ${tg.chief ? "the Chief of Staff" : `the agent "${tg.label}"`}, terminal ${tg.addr}. Pass this on to them with hc send ${tg.addr} "…", in your own words where that helps.)`;
     // Also while the agent asks in its terminal: the words answer it there (deliver()).
     if (!text && !this.files.length) return;
     const msg = { id: `m${Date.now()}`, text, files: this.files, quote: this.quote };
@@ -1463,18 +1498,57 @@ export default class Chat extends View {
     // "@" at the end: the tasks on this agent's machine (herdr-task), by ID or title; a pick names
     // the exact one (its folder when not this one's).
     const at = mentions.typingTask(v);
+    // "@" also names the Chief and the other running agents: this agent passes a message with one on (send()).
+    const ag = at !== null ? this.agentTargets().filter((a) => a.slug.includes(at.toLowerCase()))
+      .map((a) => ({ agent: a, name: `@${a.name}`, about: a.label, key: `agent-${a.addr}` })) : [];
     if (at !== null) {
       const tk = mentions.matchTasks(this.mentionableTasks().map((x) => ({ ref: taskRef(x), title: x.title, status: SECTION_DOT[x.status ?? x.state] ?? x.state, at: x.ready_at ?? x.started ?? 0, x })), at, 8)
         .map(({ x }) => ({ task: x, name: `@${taskRef(x)}`, about: x.title, state: x.status_text ?? x.state, key: `task-${x.folder}-${taskRef(x)}` }));
-      if (tk.length) return tk;
+      if (ag.length || tk.length) return [...ag.slice(0, 8), ...tk].slice(0, 10);
     }
     const w = slash.typing(v);
     if (w === null || !this.cmds.length) return [];
     return slash.match(this.cmds, w);
   }
 
+  // Who "@" can send to: the Chief (its terminal is named chief-of-staff) and the other live agents, by the names
+  // the chat gives senders.
+  agentTargets() {
+    // Named as the inbox sidebar names them (focus-inbox/name.js namer()).
+    const out = [];
+    const chief = terminals().find((k) => k.state === "live" && k.name === "chief-of-staff" && k.address !== this.addr);
+    const info = (addr, k) => {
+      const l = k?.labels ?? {}, v = (x) => String(x ?? "").replace(/\s+/g, " ").trim().replace(/^none$/i, "");
+      return { status: k?.status ?? null, outcome: v(l["ranch.outcome"]), project: v(l["ranch.project"]), cue: v(l["ranch.cue"]), waits: v(l["ranch.blocker"]) };
+    };
+    const byAddr = new Map(terminals().map((k) => [k.address, k]));
+    if (chief) out.push({ addr: chief.address, name: "Chief", label: "Chief of Staff", chief: true, ...info(chief.address, chief),
+      now: String(shared("chief-of-staff.summary")?.line ?? ""), where: "Chief of Staff" });
+    const seen = new Set(), name0 = inboxNamer();
+    // Agents shown as a chat drop out of agents() (Herdr lists an agent through its pane): parked.js adds them back.
+    const listed = agents();
+    for (const a of [...listed, ...chatAgents().filter((x) => !listed.some((y) => y.address === x.address))]) {
+      if (a.address === this.addr || a.address === chief?.address) continue;
+      const label = String(name0(a) || a.address).trim();
+      let name = label.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || a.address;
+      if (seen.has(name)) name = `${name}-${a.address}`;
+      seen.add(name);
+      const k = byAddr.get(a.address), title = String(a.title ?? "").replace(/^[^\w(]+\s*/, "").trim();
+      out.push({ addr: a.address, name, label, ...info(a.address, k), status: a.status ?? k?.status ?? null,
+        now: title && title !== label ? title : "", where: [a.space_name, a.tab_name].filter((x) => x && x !== label).join(" / ") });
+    }
+    return out.map((a) => ({ ...a, slug: `${a.name} ${a.label}`.toLowerCase() }));
+  }
+
   pick(c, cx) {
-    if (c.space) {
+    if (c.agent) {
+      // The typed "@word" becomes "@Name "; send() adds the pass-it-on line while it is still in the box.
+      const v = this.box.value().replace(/\n+$/, "");
+      const next = v.replace(/@[\w.-]*$/, `@${c.agent.name} `);
+      this.target = c.agent;
+      this.box.set_value(next);
+      this.slashOff = next;
+    } else if (c.space) {
       const next = mentions.pickInto(this.box.value(), c.space);
       this.picked = [...this.picked.filter((x) => x.name !== c.space.name), c.space];
       this.box.set_value(next);
@@ -1968,7 +2042,9 @@ export default class Chat extends View {
     const mine = this.myPane();
     if (!mine) return;
     run("pane.focus", { pane: mine });
-    run("pane-chat.toggle");
+    // The pane-chat header (its toggle) is only in the Shepherdr layout; the inbox layouts swap with focus-inbox's
+    // chat-swap (the palette's "Show as chat / terminal"), which acts on the focused pane the same way.
+    run(String(shared("layout") ?? "").startsWith("shepherdr") ? "pane-chat.toggle" : "focus-inbox.chat-swap");
   }
 
   // The agent ended: its pane would have closed, so this one does.
@@ -2831,7 +2907,11 @@ export default class Chat extends View {
     }
     if (this.note) out.push({ kind: "note", id: this.note.id, text: this.note.text });
     if (out.length) out.push({ kind: "end", id: "end" });
-    return this.spaced(out);
+    // An opened tools row: one quiet line per call under its summary, each opened on its own (clickRow()).
+    return this.spaced(out.flatMap((x) => x.kind !== "tools" ? [x]
+      // One call: just its line, no card (its summary would say the same).
+      : x.steps.length === 1 ? [{ kind: "toolstep", id: `${x.id}:0`, step: x.steps[0], solo: true }]
+      : !this.folded.has(x.id) ? [x, ...x.steps.map((s, i) => ({ kind: "toolstep", id: `${x.id}:${i}`, step: s, last: i === x.steps.length - 1 }))] : [x]));
   }
 
   // How a long reply folds, or null when it's short (or holds what Find looks for): { open,
@@ -2874,7 +2954,7 @@ export default class Chat extends View {
   // (tools, "Message from …", artifact lines) sitting tight together, a card. A band is always
   // ACT_ROW: BAND_IN of air, then the actions' row at its foot, shown or not.
   spaced(rows) {
-    const quiet = (r) => r.kind === "tools" || r.kind === "brief" || r.kind === "askend" || r.kind === "pilot" || r.kind === "tasknews" || (r.kind === "artifact" && (r.line || r.pending));
+    const quiet = (r) => r.kind === "tools" || r.kind === "toolstep" || r.kind === "brief" || r.kind === "askend" || r.kind === "pilot" || r.kind === "tasknews" || (r.kind === "artifact" && (r.line || r.pending));
     const of = (r) => r.blk ?? (quiet(r) ? "quiet" : r.id);
     // How far a row's words sit inside its edge once its outer room is gone (a reply line's
     // small text sits in an 18 px line; it only ever starts a block).
@@ -2939,8 +3019,9 @@ export default class Chat extends View {
   key(x) {
     const q = this.findQuery();
     const found = q && String(x.text ?? x.code ?? "").toLowerCase().includes(q.toLowerCase()) ? `|f:${q}` : "";
-    const open = (x.kind === "tools" || x.kind === "brief") && this.opened.has(x.id);
+    const open = x.kind === "tools" ? !this.folded.has(x.id) : x.kind === "brief" && this.opened.has(x.id);
     const shown = open && x.steps ? x.steps.filter((s) => this.results.get(s.id) != null).length : 0;
+    if (x.kind === "toolstep") return `${x.id}|ts|${this.opened.has(x.id) ? 1 : 0}${this.results.get(x.step.id) != null ? 1 : 0}${x.last ? "L" : ""}${x.solo ? "S" : ""}|${x.top0 ? "T" : ""}${x.bot0 ? "B" : ""}`;
     return `${x.id}|${x.kind}${x.closed ? `.${x.closed}` : ""}|${open ? `o${x.steps?.length ?? 1}.${shown}` : ""}|${x.text?.length ?? x.code?.length ?? 0}|${x.from ? 1 : 0}${x.failed ? 1 : 0}${x.late ? 1 : 0}${x.waiting ? 1 : 0}${x.images ? 1 : 0}${x.files?.length ?? 0}|${x.paths?.length ?? 0}${x.paths?.every((p) => this.views[p]) ? "v" : ""}|${(x.pills ?? []).map((p) => p.emoji + (p.you ? 1 : 0) + (p.agent ? 1 : 0)).join("")}|${x.bar ? "b" : ""}${x.kind === "artifact" ? `|a${x.version ?? ""}${x.line ? "l" : ""}${x.pending ? "p" : ""}` : ""}${x.kind === "tasknews" ? `|${x.accept ? "a" : ""}` : ""}${x.kind === "cardstrip" ? `|cs${x.sig}${x.first ? "F" : ""}${x.last ? "L" : ""}` : ""}|${x.clip ? `c${x.clip}` : ""}${x.open ? "o" : ""}${x.kind === "day" ? x.text : ""}|${x.top0 ? "T" : ""}${x.bot0 ? "B" : ""}${x.h ?? ""}${found}`;
   }
 
@@ -2955,7 +3036,7 @@ export default class Chat extends View {
     switch (x.kind) {
       case "end": return 10;
       case "top": case "loading": case "note": return 36;
-      case "brief": return this.opened.has(x.id) ? (x.who ? 46 + lines(x.text, w - 50) * 20 : 32 + lines(x.text, w) * 19) : 20;
+      case "brief": return this.opened.has(x.id) ? (x.who ? QUIET_LINE + 6 + lines(x.text, w - 50) * 20 : 32 + lines(x.text, w) * 19) : x.who ? QUIET_LINE : 20;
       case "replyref": return 22;
       case "chips": return 30;
       case "imgs": return this.fitThumbs(x.paths).h + 8;
@@ -2965,7 +3046,12 @@ export default class Chat extends View {
       case "day": return 18;
       case "user": case "pending": return 30 + lines(x.text, w * 0.8 - 24) * 20 + (x.from ? 17 : 0) + ((x.images || x.files?.length) ? 20 : 0);
       case "agent": return 30 + (x.clip ?? lines(x.text, w * 0.8 - 24) * 21);
-      case "tools": return this.opened.has(x.id) ? 26 + x.steps.length * 19 : 20;
+      case "tools": return this.folded.has(x.id) ? QUIET_LINE : 32;
+      case "toolstep": {
+        if (!this.opened.has(x.id)) return (x.solo ? QUIET_LINE : 24) + (x.last ? 8 : 0);
+        const s = x.step, out = this.results.get(s.id);
+        return 30 + (x.last ? 8 : 0) + (s.shell ? 18 : 0) + (s.diff ? 10 + s.diff.lines.length * 17 : 0) + (out ? Math.min(out.split("\n").length, STEP_OUT + 1) * 17 + 6 : 0);
+      }
       case "artifact": return x.pending || x.line ? 20 : 62;
       case "tasknews": return x.accept ? 26 : 20;
       case "cardstrip": {
@@ -3084,18 +3170,24 @@ export default class Chat extends View {
         // accent, who (→ whom) a step stronger, its first words, its time; open, the sender's initial in place of the
         // icon and the whole message as a speech bubble from it, closed again from the same line.
         if (x.who) {
-          const avatar = div().size(20).flex_none().rounded(10).flex().items_center().justify_center().text_size(10).font_semibold()
-            .bg(x.to ? t.foreground + "1a" : t.accent + "2e").text_color(x.to ? t.muted : t.accent).child(initialOf(x.who));
-          return col(v_flex().w_full().px(6).py(QUIET_PY).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
-            .child(h_flex().h(20).gap(6).items_center().text_size(12).text_color(t.muted)
-              .child(open ? avatar : svg("mods/chat/message.svg").size(14).flex_none().text_color(t.accent))
-              .child(div().flex_none().font_medium().text_color(t.foreground).child(x.who))
-              .when(Boolean(x.to), (el) => el.child(svg("mods/chat/arrow-right.svg").size(12).flex_none().text_color(t.dim))
-                .child(div().flex_none().font_medium().text_color(t.foreground).child(x.to)))
-              .child(div().flex_1().min_w(0).truncate().child(open ? "" : String(x.text ?? "").split("\n").find((l) => l.trim()) ?? ""))
-              .when(x.at > 1e12, (el) => el.child(div().flex_none().text_color(t.dim).child(clock(x.at)))))
-            .when(open, (el) => el.child(h_flex().w_full().pl(26).pt(6).pb(2).child(div().max_w(most).px(12).py(8).rounded(12).bg(t.raised)
-              .text_size(13).text_color(t.foreground).child(TextView.markdown(`${pre}chat-brief-${x.id}`, x.text || " ").selectable(true))))), 12, 0);
+          // Quiet activity lines (mockups/agent-messages-variants.html, C): ↘ in, ↗ out, a small avatar, who and what
+          // in one line, its time; open, the whole message under a thin rule. Status updates read as words and a pill.
+          const m = agentMsg(x);
+          const pal = { "on-track": ["On track", "#16a34a"], "at-risk": ["At risk", t.inputColor ?? "#b85d00"], "off-track": ["Off track", "#dc2626"] }[m.status] ?? null;
+          const face = (name) => /chief/i.test(name) ? image("mods/chief-of-staff/icons/chief-avatar.svg").size(16).flex_none()
+            : div().size(16).flex_none().rounded(5).flex().items_center().justify_center().text_size(9).font_semibold()
+              .bg(x.to ? t.foreground + "1a" : t.accent + "2e").text_color(x.to ? t.muted : t.accent).child(initialOf(name));
+          return col(v_flex().w_full()
+            .child(h_flex().h(QUIET_LINE).px(6).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).text_size(13).text_color(t.muted)
+              .child(h_flex().w(14).flex_none().justify_center().text_color(t.dim).child(x.to ? "↗" : "↘"))
+              .child(face(x.to ? m.to : m.who))
+              .child(div().flex_none().font_medium().text_color(t.foreground).child(m.head))
+              .when(Boolean(pal), (el) => el.child(h_flex().flex_none().h(18).px(7).gap(5).items_center().rounded(99).bg(pal[1] + "1f").text_size(11.5).font_medium().text_color(pal[1])
+                .child(div().size(6).rounded(3).bg(pal[1])).child(pal[0])))
+              .child(div().flex_1().min_w(0).truncate().child(m.rest))
+              .when(x.at > 1e12, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(clock(x.at)))))
+            .when(open, (el) => el.child(div().ml(34).mt(2).mb(4).pl(12).border_l(2).border_color(t.border).text_size(13).text_color(t.foreground)
+              .child(TextView.markdown(`${pre}chat-brief-${x.id}`, m.body || " ").selectable(true)))), 12, 0);
         }
         return col(v_flex().w_full().px(6).py(QUIET_PY).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
           .child(h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
@@ -3202,19 +3294,55 @@ export default class Chat extends View {
       case "error":
         return pad(div().w_full().text_size(12.5).text_color(t.blocked).child(x.text));
       case "tools": {
-        const open = this.opened.has(x.id);
-        return col(v_flex().w_full().px(6).py(QUIET_PY).rounded(7).cursor_pointer()
-          .hover((s) => s.bg(t.hover))
-          .child(h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
-            .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none())
-            .child(div().flex_1().min_w(0).truncate().child(summary(x.steps))))
-          .when(open, (el) => el.child(v_flex().pl(18).pt(4).pb(2).gap(3).text_size(12).text_color(t.muted)
-            .children(x.steps.flatMap((s) => {
-              const out = this.results.get(s.id);
-              return [...s.line.split("\n").map((line) => div().truncate().child(line)),
-                ...(out ? [v_flex().ml(2).mb(3).pl(8).border_l(1).border_color(t.border).text_size(11.5).text_color(t.dim)
-                  .children(out.split("\n").map((l) => div().truncate().child(l || " ")))] : [])];
-            })))), 12, 0);
+        // Its summary line; opened, its calls follow as their own rows ("toolstep").
+        // Opened, it is the top of a gray card its calls' rows continue (TOOL_CARD).
+        const open = !this.folded.has(x.id);
+        // Folded, a quiet line like the others (QUIET_LINE, the 14 px glyph column).
+        const line = h_flex().w_full().px(6).when(open, (el) => el.py(QUIET_PY)).when(!open, (el) => el.h(QUIET_LINE)).rounded(7).cursor_pointer().gap(8).items_center()
+          .hover((s) => s.bg(t.hover)).text_size(open ? 12.5 : 13).text_color(t.dim)
+          .child(h_flex().w(14).flex_none().justify_center().child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12)))
+          .child(div().flex_1().min_w(0).truncate().child(summary(x.steps)));
+        // A little air above the card when a line sits right over it (spaced() keeps quiet lines tight).
+        return col(open ? div().w_full().mt(x.top0 ? 0 : 6).bg(t.chrome ?? t.hover).rounded_t(12).px(8).pt(8).pb(4).child(line) : line, 12, 0);
+      }
+      case "toolstep": {
+        // One call, one line (the Quiet list): an icon, what it did, a muted count on the right.
+        // Opened: the command, then the output under a thin rule, or the edit's diff.
+        const s = x.step, open = this.opened.has(x.id), out = this.results.get(s.id), d = s.diff;
+        // A command the agent described goes by its words; one it didn't, by "Ran <command>".
+        const first = s.line.split("\n")[0];
+        const what = s.shell && !first.startsWith("Ran ") ? (s.shell.label || first) : first;
+        const n = out ? out.replace(/\n+$/, "").split("\n").length : 0;
+        const meta = d ? h_flex().gap(6).child(div().text_color("#16a34a").child(`+${d.add}`)).child(div().text_color("#dc2626").child(`−${d.del}`))
+          : out && s.kind !== "plan" ? div().child(`${n} line${n === 1 ? "" : "s"}`) : null;
+        const lines = out ? out.replace(/\n+$/, "").split("\n") : [];
+        const cmd = s.shell?.cmd ? (s.shell.cmd.length > 600 ? s.shell.cmd.slice(0, 600) + "…" : s.shell.cmd) : null;
+        return col(v_flex().w_full().when(!x.solo, (el) => el.bg(t.chrome ?? t.hover).px(8)).when(Boolean(x.solo), (el) => el.px(0))
+          .when(x.last, (el) => el.rounded_b(12).pb(8).mb(x.bot0 ? 0 : 6)).text_size(12.5)
+          .child(x.solo
+            // Alone (no card): as the agent lines are (QUIET_LINE high, a 14 px glyph column, the words where their avatar starts).
+            ? h_flex().h(QUIET_LINE).px(6).gap(8).items_center().rounded(6).cursor_pointer().hover((el) => el.bg(t.hover)).text_size(13)
+              .child(h_flex().w(14).flex_none().justify_center().text_color(t.dim).child(s.kind === "plan" && !open ? div().child("✓")
+                : svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(12)))
+              .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(what))
+              .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(meta)))
+            : h_flex().h(24).px(6).gap(8).items_center().rounded(6).cursor_pointer().hover((el) => el.bg(t.hover))
+            .child(svg(`mods/workspace-chrome/${STEP_ICON[s.kind] ?? "layers"}.svg`).size(13).flex_none().text_color(t.dim))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(what))
+            .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(meta)))
+            .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim)))
+          .when(open, (el) => el.child(v_flex().ml(33).mt(2).mb(6).pl(12).border_l(2).border_color(t.border).gap(4)
+            .when(Boolean(cmd), (e2) => e2.child(div().font_family("Menlo").text_size(11.5).text_color(t.foreground).truncate().child(`$ ${cmd.replace(/\s*\n\s*/g, " ")}`)))
+            .when(Boolean(d && d.lines.length), (e2) => e2.child(v_flex().py(4).rounded(6).border(1).border_color(t.border).overflow_hidden()
+              .font_family("Menlo").text_size(11.5)
+              .children(d.lines.map((l) => h_flex().h(17).px(8).gap(8).items_center()
+                .when(l.t === "+", (r) => r.bg("#16a34a1a")).when(l.t === "-", (r) => r.bg("#dc26261a"))
+                .child(div().w(8).flex_none().text_color(l.t === "+" ? "#16a34a" : l.t === "-" ? "#dc2626" : t.dim).child(l.t === "…" ? "⋯" : l.t))
+                .child(div().min_w(0).truncate().whitespace_nowrap().text_color(l.t === "…" ? t.dim : t.foreground).child(l.s || " "))))))
+            .when(lines.length > 0 && !d, (e2) => e2.child(v_flex().font_family("Menlo").text_size(11.5).text_color(t.dim)
+              .children(lines.slice(0, STEP_OUT).map((l) => div().h(17).truncate().whitespace_nowrap().child(l || " ")))
+              .when(lines.length > STEP_OUT, (e3) => e3.child(div().h(17).font_family("Inter").text_size(12).child(`… ${lines.length - STEP_OUT} more lines`)))))
+            .when(out === undefined || out === null, (e2) => e2.when(!d && s.out !== undefined, (e3) => e3.child(div().text_size(12).text_color(t.dim).child("Loading…")))))), 12, 0);
       }
     }
     return div();
@@ -3234,8 +3362,11 @@ export default class Chat extends View {
     const bar = this.hitBar(row);
     if (bar) { this.act(row.bar, bar, cx); cx.notify(); return; }
     if (row.kind === "tools") {
+      if (this.folded.has(key)) this.folded.delete(key);
+      else this.folded.add(key);
+    } else if (row.kind === "toolstep") {
       if (this.opened.has(key)) this.opened.delete(key);
-      else { this.opened.add(key); this.loadResults(row, cx); }
+      else { this.opened.add(key); this.loadResults({ steps: [row.step] }, cx); }
     } else if (row.kind === "codehead") this.copy(row.code, row.id, cx);
     else if (row.kind === "queued" && this.kind === "claude" && !this.steering) this.sendQueuedNow(cx);
     else if (row.kind === "pending" && row.failed) { const p = this.pending.find((x) => x.id === row.id); if (p?.msg) this.retry(p, cx); }
@@ -3562,14 +3693,59 @@ export default class Chat extends View {
   slashList(t, list) {
     if (!list.length) return null;
     const sel = Math.min(this.slashSel, list.length - 1);
+    if (list.some((c) => c.agent)) return this.agentPicker(t, list, sel);
     return v_flex().w_full().p(4).gap(1).border_b(1).border_color(t.border).children(list.map((c, i) =>
       h_flex().id(`slash-${c.key ?? c.name}`).h(28).px(8).gap(10).items_center().rounded(6).cursor_pointer()
         .when(i === sel, (el) => el.bg(t.selected))
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { cx.stop_propagation(); this.pick(c, cx); })
-        .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(c.task || c.space ? c.name : `/${c.name}`))
+        .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(c.task || c.space || c.agent ? c.name : `/${c.name}`))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(c.task ? t.muted : t.dim).child(c.about))
         .when(Boolean(c.state), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(c.state)))));
+  }
+
+  // "@": a two-pane card. Left the agents (then tasks) to pick from, names first; right what the selected one is:
+  // its state, project, what it's on and its next step (Ranch labels), and how a pick is sent.
+  agentPicker(t, list, sel) {
+    const c = list[sel];
+    const face = (a, size) => a?.chief ? image("mods/chief-of-staff/icons/chief-avatar.svg").size(size).flex_none()
+      : div().size(size).flex_none().rounded(size / 3).flex().items_center().justify_center().text_size(size * 0.5).font_semibold()
+        .bg(t.accent + "2e").text_color(t.accent).child(initialOf(a?.label ?? "?"));
+    const tone = (a) => {
+      if (a.status === "working") return ["Working", t.accent];
+      if (a.outcome === "blocked") return [a.waits ? `Blocked: ${a.waits}` : "Blocked", "#dc2626"];
+      if (a.outcome === "input" || a.status === "blocked") return [a.waits || "Needs you", t.inputColor ?? "#b85d00"];
+      if (a.outcome === "done" || a.status === "done") return ["Done", "#16a34a"];
+      if (a.outcome === "pending") return ["Waiting", t.dim];
+      return ["Idle", t.dim];
+    };
+    const left = v_flex().w(250).flex_none().p(4).gap(1).border_r(1).border_color(t.border).children(list.map((x, i) =>
+      h_flex().id(`slash-${x.key ?? x.name}`).h(32).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+        .when(i === sel, (el) => el.bg(t.selected)).hover((st) => st.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.pick(x, cx); })
+        .child(x.agent ? face(x.agent, 18) : div().w(18).flex_none().text_size(11).text_color(t.dim).child("#"))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(x.agent ? x.agent.label : x.name))
+        .when(Boolean(x.agent), (el) => el.child(div().size(6).flex_none().rounded(3).bg(tone(x.agent)[1])))));
+    const row = (k, v, color) => !v ? null : h_flex().gap(10).items_start().text_size(12.5)
+      .child(div().w(64).flex_none().text_color(t.dim).child(k))
+      .child(div().flex_1().min_w(0).text_color(color ?? t.foreground).child(v));
+    let right;
+    if (c?.agent) {
+      const a = c.agent, [st, col] = tone(a);
+      right = v_flex().flex_1().min_w(0).p(14).gap(10)
+        .child(h_flex().gap(10).items_center().child(face(a, 28))
+          .child(v_flex().min_w(0).child(div().truncate().text_size(14).font_semibold().text_color(t.foreground).child(a.label))
+            .child(div().truncate().text_size(12).text_color(t.dim).font_family("Menlo").child(`@${a.name}`))))
+        .child(v_flex().gap(6).children([row("Status", st, col), row("Project", a.project || a.where), row("Now", a.now), row("Next", a.cue)].filter(Boolean)))
+        .child(div().mt_auto().pt(8).border_t(1).border_color(t.border).text_size(12).text_color(t.dim)
+          .child(`Enter adds @${a.name}. This agent passes your message on to ${a.chief ? "the Chief" : "it"}.`));
+    } else if (c) {
+      right = v_flex().flex_1().min_w(0).p(14).gap(6)
+        .child(div().text_size(14).font_semibold().text_color(t.foreground).child(c.name))
+        .child(div().text_size(13).text_color(t.muted).child(c.about ?? ""))
+        .when(Boolean(c.state), (el) => el.child(div().text_size(12).text_color(t.dim).child(c.state)));
+    }
+    return h_flex().w_full().min_h(160).items_stretch().border_b(1).border_color(t.border).child(left).child(right ?? div().flex_1());
   }
 
   // Files waiting to go: small tiles above the box, each removable.
@@ -4159,6 +4335,10 @@ export default class Chat extends View {
       else if (ask && this.secretCards.ready(ask)) { this.focusSecret = null; cx.timer.after(0, () => this.secretCards.focus(ask)); }
     }
     const rows = this.rows();
+    // Open tool cards' calls on screen: their outputs read for the counts ("3 lines"), once each.
+    const want = rows.slice(this.range?.start ?? 0, (this.range?.end ?? 0) + 20)
+      .filter((r) => r.kind === "toolstep" && r.step.out !== undefined && !this.results.has(r.step.id)).map((r) => r.step);
+    if (want.length) cx.timer.after(0, () => this.loadResults({ steps: want }, cx));
     // First-seen times this render found (seenAt()), shared once it's done; the newest 60 kept.
     if (this.seenNew && !this.seenFlush) {
       this.seenFlush = true;

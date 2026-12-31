@@ -80,7 +80,9 @@
     "ctrl-k": "mod.open:jump",
     "ctrl-shift-k": "mod.open:jump",
     "ctrl-shift-/": "mod.open:keybinds",
-    "ctrl-shift-?": "mod.open:keybinds"
+    "ctrl-shift-?": "mod.open:keybinds",
+    "cmd-`": "focus-inbox.chief-of-staff",
+    "cmd-§": "focus-inbox.chief-of-staff"
   },
   "terminal": {
     "cmd-f": "terminal.search",

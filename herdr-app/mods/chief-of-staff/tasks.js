@@ -72,7 +72,7 @@ import { shared, exec } from "herdr";
 
 // Snooze everywhere uses the alarm clock (the menus' own icon); waking, the alarm clock struck through.
 const ALARM = "mods/focus-menu/icons/alarm-clock.svg", ALARM_OFF = "mods/focus-menu/icons/alarm-clock-off.svg";
-const GROUPS = [["proposed", "Todo"], ["approved", "In Progress"], ["check", "To Review"], ["snoozed", "Snoozed"], ["closed", "Closed"]];
+export const GROUPS = [["proposed", "Todo"], ["approved", "In Progress"], ["check", "To Review"], ["snoozed", "Snoozed"], ["closed", "Closed"]];
 // The Inbox's icons: waiting on you (hand), in progress (running), to check (check), snoozed (alarm clock), done (circle check).
 const ICON = {
   proposed: ["hand", (t, ui) => ui.color(t, "warn")], approved: ["running", (t) => t.working], check: ["check", (t) => t.accent],
@@ -98,14 +98,14 @@ function byActivity(list) {
 }
 
 export const snoozedNow = (x) => Boolean(x.snoozed_until && new Date(x.snoozed_until) > new Date());
-const groupOf = (t) => {
+export const groupOf = (t) => {
   const g = { proposed: "proposed", approved: "approved", done: "check", attention: "check", checked: "closed", rejected: "closed" }[t.phase] ?? "proposed";
   return g !== "closed" && snoozedNow(t) ? "snoozed" : g;
 };
 const KIND = { mail: "✉", todo: "✓", check: "?", things: "★" };
 
 // Things suggestions never wait on you: leaving them be is fine.
-const asks = (t) => (t.phase === "proposed" || t.phase === "attention") && !snoozedNow(t) && t.kind !== "things";
+export const asks = (t) => (t.phase === "proposed" || t.phase === "attention") && !snoozedNow(t) && t.kind !== "things";
 export const waitingTasks = (tasks) => (tasks ?? []).filter(asks).length;
 
 // The buttons a task gets when state.json names none.
@@ -195,6 +195,13 @@ export function tasksView(view, t, tasks, ui) {
 
   // Inter, as Linear (installed with Homebrew: font-inter); the system font where it isn't there.
   return h_flex().flex_1().min_w(0).w_full().h_full().items_start().overflow_hidden().font_family("Inter").child(left).child(detail(view, t, sel, ui));
+}
+
+// The open task on its own, for the Projects tab (projects.js).
+export function taskDetail(view, t, task, ui) {
+  view.ui = ui;
+  active = ui.activeAt ?? active;
+  return detail(view, t, task, ui);
 }
 
 function detail(view, t, task, ui) {
@@ -949,7 +956,7 @@ function ring(color, kind, size = 13) {
   if (kind === "fill") return r.bg(color).child(div().text_size(size - 5).font_weight(800).text_color("#ffffff").child("✓"));
   return r;
 }
-function groupRing(t, g) { if (g === "snoozed") return svg(ALARM).size(14).flex_none().text_color(t.dim); const [c, k] = RING[g](t); return ring(c, k); }
+export function groupRing(t, g) { if (g === "snoozed") return svg(ALARM).size(14).flex_none().text_color(t.dim); const [c, k] = RING[g](t); return ring(c, k); }
 export function statusRing(t, task) {
   if (task.phase === "attention") return ring(t.blocked ?? "#dc2626", "dot");
   if (task.phase === "rejected") return ring(t.dim, "fill");
@@ -957,7 +964,7 @@ export function statusRing(t, task) {
   return groupRing(t, groupOf(task));
 }
 // Who works on it: a small dot in the agent's state color, its name on hover.
-function claimDot(t, ui, task) {
+export function claimDot(t, ui, task) {
   const k = ui.findAgent(task.claimed_by), [, c] = look(t, ui, k);
   return div().id(`cd-${task.id}`).size(7).flex_none().rounded(99).bg(c).tooltip(k ? ui.agentName(k) : (task.claimed_name ?? "Gone"));
 }
